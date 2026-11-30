@@ -15,6 +15,14 @@ inputs:
   config_file:
     description: 'The path for the sync configuration file.'
     default: '.github/files-sync-config.yaml'
+  gpg_username:
+    description: 'Author and committer name used on signed commits.'
+  gpg_email:
+    description: 'Author and committer email used on signed commits. It must be one of the emails of the GPG key.'
+  gpg_private_key:
+    description: 'ASCII-armored GPG private key used to sign the sync commits. When omitted, commits are not signed.'
+  gpg_passphrase:
+    description: 'Passphrase of the GPG private key.'
 
 outputs:
   pull_request_urls:

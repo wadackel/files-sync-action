@@ -2,6 +2,7 @@ import * as core from '@actions/core';
 import * as T from 'fp-ts/Either';
 import * as TE from 'fp-ts/TaskEither';
 import { getOctokit } from '@actions/github';
+import * as openpgp from 'openpgp';
 import type { Inputs } from './inputs.js';
 import type { MergeMode, MergeStrategy } from './config.ts';
 
@@ -19,6 +20,35 @@ const parseRepositoryName = (
     return T.left(new Error(`Repository name must be in the "owner/repo" format. ("${name}" is an invalid format)`));
   }
   return T.right([owner, repo, branch]);
+};
+
+// Builds the author, committer and signature fields of a signed commit.
+// The signed payload must match, byte for byte, the commit object GitHub
+// assembles from these fields, so both are built from the same values.
+const buildCommitSignature = async (sign: CommitSignature, tree: string, parent: string, message: string) => {
+  const privateKey = await openpgp.decryptKey({
+    privateKey: await openpgp.readPrivateKey({ armoredKey: sign.privateKey }),
+    passphrase: sign.passphrase,
+  });
+
+  const now = Date.now();
+  const identity = `${sign.username} <${sign.email}> ${Math.floor(now / 1000)} +0000`;
+  const payload = await openpgp.createMessage({
+    text: [`tree ${tree}`, `parent ${parent}`, `author ${identity}`, `committer ${identity}`, '', message].join('\n'),
+  });
+
+  const signature = await openpgp.sign({
+    message: payload,
+    signingKeys: [privateKey],
+    detached: true,
+  });
+
+  const date = new Date(now).toISOString();
+  return {
+    author: { name: sign.username, email: sign.email, date },
+    committer: { name: sign.username, email: sign.email, date },
+    signature: signature.toString(),
+  };
 };
 
 export type Repository = {
@@ -67,6 +97,13 @@ export type CommitDiffEntry = {
   filename: string;
 };
 
+export type CommitSignature = {
+  username: string;
+  email: string;
+  privateKey: string;
+  passphrase: string;
+};
+
 export type GitHubRepositoryCommitParams = {
   parent: string;
   branch: string;
@@ -74,6 +111,7 @@ export type GitHubRepositoryCommitParams = {
   deleteFiles: CommitDeleteFile[];
   message: string;
   force: boolean;
+  sign: CommitSignature | null;
 };
 
 export type GitHubRepositoryCreateOrUpdatePullRequestParams = {
@@ -314,7 +352,7 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
         });
       }, handleErrorReason),
 
-      commit: TE.tryCatchK(async ({ parent, branch, files, deleteFiles, message, force }) => {
+      commit: TE.tryCatchK(async ({ parent, branch, files, deleteFiles, message, force, sign }) => {
         // create tree
         const { data: tree } = await octokit.rest.git.createTree({
           ...defaults,
@@ -387,7 +425,14 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
           tree: newTree.sha,
           message,
           parents: [parent],
+          ...(sign !== null ? await buildCommitSignature(sign, newTree.sha, parent, message) : {}),
         });
+
+        if (sign !== null && commit.verification?.verified !== true) {
+          throw new Error(
+            `Commit signature verification failed: ${commit.verification?.reason ?? 'no verification result'}`,
+          );
+        }
 
         // apply to branch
         await octokit.rest.git.updateRef({

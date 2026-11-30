@@ -20,7 +20,7 @@ import {
   defaultFile,
   defaultDeleteFile,
 } from './constants.js';
-import { createGitHub, MergeResult } from './github.js';
+import { createGitHub, MergeResult, type CommitSignature } from './github.js';
 import { getInputs } from './inputs.js';
 import { convertValidBranchName, merge, splitCommitMessage } from './utils.js';
 
@@ -31,6 +31,32 @@ const run = async (): Promise<number> => {
   const cwd = process.cwd();
 
   const inputs = getInputs();
+
+  let sign: CommitSignature | null = null;
+  if (
+    inputs.gpg_username !== null ||
+    inputs.gpg_email !== null ||
+    inputs.gpg_private_key !== null ||
+    inputs.gpg_passphrase !== null
+  ) {
+    if (
+      inputs.gpg_username === null ||
+      inputs.gpg_email === null ||
+      inputs.gpg_private_key === null ||
+      inputs.gpg_passphrase === null
+    ) {
+      core.setFailed(
+        'To sign commits, set all of "gpg_username", "gpg_email", "gpg_private_key" and "gpg_passphrase".',
+      );
+      return 1;
+    }
+    sign = {
+      username: inputs.gpg_username,
+      email: inputs.gpg_email,
+      privateKey: inputs.gpg_private_key,
+      passphrase: inputs.gpg_passphrase,
+    };
+  }
 
   const config = await loadConfig(inputs.config_file)();
   if (T.isLeft(config)) {
@@ -236,6 +262,7 @@ const run = async (): Promise<number> => {
           sha: null,
         })),
         force: cfg.pull_request.force,
+        sign,
       })();
       if (T.isLeft(commit)) {
         core.info(

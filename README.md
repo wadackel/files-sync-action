@@ -130,6 +130,12 @@ To use `files-sync-action`, you need to set the following `Repository permission
 | **Metadata**      | `Read-only` (granted automatically)                                 |
 | **Workflows**     | To synchronize Workflow files: `Read and write`, Other: `No access` |
 
+### When a repository fails
+
+A sync run often covers many repositories, and one of them can fail for a reason that has nothing to do with the others: a branch ruleset rejects the merge, a token misses a permission, or GitHub returns a transient error.
+
+Instead of stopping at the first failure, the action logs it as a warning, waits 10 seconds, and moves on to the next repository. Once every repository has been processed, the failed ones are tried a second time. The run only fails if a repository still fails on that second attempt, and the error message then lists every repository that did not recover.
+
 ## Inputs
 
 <!-- gha-inputs-start -->

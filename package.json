@@ -46,6 +46,7 @@
     "fast-glob": "^3.3.3",
     "fp-ts": "^2.13.1",
     "micromatch": "^4.0.8",
+    "openpgp": "^6.3.0",
     "yaml": "^2.9.0",
     "zod": "^4.1.12",
     "zod-validation-error": "^5.0.0"

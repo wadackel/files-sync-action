@@ -27,9 +27,9 @@ pnpm typecheck
 
 # Linting and formatting
 pnpm lint              # oxlint only
-pnpm format            # oxlint --fix + prettier
+pnpm format            # oxlint --fix + oxfmt
 pnpm format:lint       # oxlint --fix only
-pnpm format:prettier   # prettier only
+pnpm format:oxfmt      # oxfmt only
 
 # Code generation (inputs schema + docs)
 pnpm generate          # Runs generate:inputs, generate:docs, and format
@@ -164,7 +164,7 @@ Uses `semantic-release` with conventional commits:
 
 Lefthook manages pre-commit and commit-msg hooks:
 
-- **pre-commit**: Runs prettier and oxlint on staged files
+- **pre-commit**: Runs oxfmt and oxlint on staged files
 - **commit-msg**: Validates commit messages with commitlint (conventional commits)
 
 Install with `pnpm prepare` (runs `lefthook install`).

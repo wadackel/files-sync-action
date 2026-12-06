@@ -44,16 +44,10 @@
       matchPackagePatterns: ['^@semantic-release/', '^semantic-release'],
     },
 
-    // prettier ecosystem
+    // Oxc ecosystem (oxlint, oxfmt)
     {
-      groupName: 'prettier packages',
-      matchPackagePatterns: ['^prettier'],
-    },
-
-    // Oxlint ecosystem
-    {
-      groupName: 'Oxlint packages',
-      matchPackagePatterns: ['^oxlint'],
+      groupName: 'Oxc packages',
+      matchPackagePatterns: ['^oxlint', '^oxfmt'],
     },
   ],
 }

@@ -9,7 +9,6 @@ A customizable action that synchronizes files across multiple repositories.
 
 [![Build][badge-build]][build]
 [![MIT LICENSE][badge-license]][license]
-[![code style: prettier][badge-prettier]][prettier]
 [![semantic-release: angular][badge-semantic-release]][semantic-release]
 
 </div>
@@ -606,11 +605,9 @@ $ pnpm build && node test.js
 
 [badge-build]: https://img.shields.io/github/actions/workflow/status/wadackel/files-sync-action/ci.yaml?style=for-the-badge
 [badge-license]: https://img.shields.io/github/license/wadackel/files-sync-action?style=for-the-badge
-[badge-prettier]: https://img.shields.io/badge/code_style-prettier-ff69b4.svg?style=for-the-badge
 [badge-semantic-release]: https://img.shields.io/badge/semantic--release-angular-e10079?logo=semantic-release&style=for-the-badge
 [build]: https://github.com/wadackel/files-sync-action/actions/workflows/ci.yaml
 [license]: ./LICENSE
-[prettier]: https://github.com/prettier/prettier
 [semantic-release]: https://github.com/semantic-release/semantic-release
 [ejs]: https://ejs.co
 [micromatch]: https://github.com/micromatch/micromatch

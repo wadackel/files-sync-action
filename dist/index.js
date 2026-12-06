@@ -52586,7 +52586,7 @@ const run = async () => {
     const syncedFiles = new Set();
     let patterns;
     try {
-        patterns = config.patterns.map((entry, index) => {
+        const rendered = config.patterns.map((entry, index) => {
             const cfg = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .resolveEntryConfig */ .pT)(settings, entry);
             return {
                 entry,
@@ -52599,30 +52599,31 @@ const run = async () => {
                 }),
             };
         });
-        (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .checkSyncBranches */ .YN)(patterns.flatMap(({ repositories, templates: { branch } }, index) => repositories.map((name) => ({ index, name, branch }))));
+        (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .checkSyncBranches */ .YN)(rendered.flatMap(({ repositories, templates: { branch } }, index) => repositories.map((name) => ({ index, name, branch }))));
+        // Resolved here rather than in the loop below: a missing file, an invalid
+        // `to` or a broken file template in a later pattern would otherwise end the
+        // run after earlier patterns had written, and a retry fails the same way.
+        // One pattern at a time, so the reported entry is the first in config order.
+        patterns = [];
+        for (const [index, pattern] of rendered.entries()) {
+            const files = await (0,_resolve_js__WEBPACK_IMPORTED_MODULE_7__/* .resolveFiles */ .s)({
+                cwd,
+                index,
+                files: pattern.entry.files,
+                template: pattern.entry.template,
+                warn: (message) => _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .warning */ .$e(message),
+            });
+            patterns.push({ ...pattern, files });
+        }
     }
     catch (e) {
         (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
         return 1;
     }
     const control = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .createFailureControl */ .o0)({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
-    for (const [i, { entry, cfg, templates, repositories }] of patterns.entries()) {
+    for (const [i, { entry, cfg, templates, repositories, files }] of patterns.entries()) {
         _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .info */ .pq('	');
         _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`patterns.${i} - merged config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .json */ .Pq)(cfg)}`);
-        let files;
-        try {
-            files = await (0,_resolve_js__WEBPACK_IMPORTED_MODULE_7__/* .resolveFiles */ .s)({
-                cwd,
-                index: i,
-                files: entry.files,
-                template: entry.template,
-                warn: (message) => _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .warning */ .$e(message),
-            });
-        }
-        catch (e) {
-            (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
-            return 1;
-        }
         _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`patterns.${i} - files:`);
         for (const file of files) {
             _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`  - from "${file.from}" to "${file.to}"`);

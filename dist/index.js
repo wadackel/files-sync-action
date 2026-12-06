@@ -51920,7 +51920,12 @@ var MergeResult;
 })(MergeResult || (MergeResult = {}));
 /** The SHA of Git's empty tree, the tree of a commit that has no files. */
 const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-const createGitHubRepository = async ({ octokit, name, }) => {
+/**
+ * The waits, in milliseconds, before each new read of a pull request whose
+ * merge state GitHub has not computed yet.
+ */
+const MERGE_STATE_WAITS = [1000, 2000, 3000, 4000, 5000];
+const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), }) => {
     const parsed = (0,config/* parseRepositoryName */.$M)(name);
     if (parsed === undefined) {
         throw new Error(`Repository name must be in the ${config/* REPOSITORY_NAME_FORMAT */.hK} format. ("${name}" is an invalid format)`);
@@ -51965,6 +51970,8 @@ const createGitHubRepository = async ({ octokit, name, }) => {
                 headRefName
                 autoMergeRequest {
                   mergeMethod
+                  commitHeadline
+                  commitBody
                 }
               }
             }
@@ -51974,6 +51981,21 @@ const createGitHubRepository = async ({ octokit, name, }) => {
             number,
         });
         return pr;
+    };
+    // GitHub computes the merge state in the background and answers UNKNOWN
+    // right after the pull request or its branch changes. Deciding on UNKNOWN
+    // would keep `auto` for a pull request that can be merged at once, and
+    // GitHub refuses auto-merge for it.
+    const getSettledGraphPullRequest = async (number, mode) => {
+        let gpr = await getGraphPullRequest(number);
+        for (const ms of MERGE_STATE_WAITS) {
+            const decided = gpr.merged || gpr.isInMergeQueue || (gpr.isMergeQueueEnabled && mode !== 'admin');
+            if (decided || gpr.mergeStateStatus !== 'UNKNOWN')
+                break;
+            await sleep(ms);
+            gpr = await getGraphPullRequest(number);
+        }
+        return gpr;
     };
     const coerceMergeMode = (mode, gpr) => {
         // Must use auto for merge queue, unless bypassing
@@ -52005,7 +52027,10 @@ const createGitHubRepository = async ({ octokit, name, }) => {
         const blocked = gpr.mergeStateStatus === 'BLOCKED' && mode !== 'admin';
         const behind = gpr.mergeStateStatus === 'BEHIND' && mode !== 'admin';
         const dirty = gpr.mergeStateStatus === 'DIRTY';
-        return !gpr.isDraft && !blocked && !behind && !dirty;
+        // A merge by an admin token bypasses branch protection, so a PR that may
+        // be blocked is merged only in admin mode.
+        const unknown = gpr.mergeStateStatus === 'UNKNOWN' && mode !== 'admin';
+        return !gpr.isDraft && !blocked && !behind && !dirty && !unknown;
     };
     const enableGraphPullRequestAutoMerge = async (gprmi) => {
         await octokit.graphql(`
@@ -52221,18 +52246,25 @@ const createGitHubRepository = async ({ octokit, name, }) => {
         },
         mergePullRequest: async ({ number, mode, strategy, commitHeadline, commitBody }) => {
             // Get GraphQl version of PR, as REST version isn't as complete
-            const gpr = await getGraphPullRequest(number);
+            const gpr = await getSettledGraphPullRequest(number, mode);
             // Handle pre-merge checks
             if (gpr.isInMergeQueue || gpr.merged)
                 return MergeResult.AlreadyHandled;
             mode = coerceMergeMode(mode, gpr);
-            if (gpr.autoMergeRequest) {
-                if (mode === 'auto') {
-                    return MergeResult.AlreadyHandled; // Already set to auto
+            const request = gpr.autoMergeRequest;
+            if (request) {
+                // A request whose method or commit message differs from the config is
+                // replaced. With a merge queue, the queue's rule sets the method. An
+                // empty headline or body is never sent, so GitHub's own is kept, and
+                // a rebase makes no merge commit, so GitHub may not keep one.
+                const sameMessage = strategy === 'rebase' ||
+                    ((!commitHeadline || request.commitHeadline === commitHeadline) &&
+                        (!commitBody || request.commitBody === commitBody));
+                const same = gpr.isMergeQueueEnabled || (request.mergeMethod === strategy.toUpperCase() && sameMessage);
+                if (mode === 'auto' && same) {
+                    return MergeResult.AlreadyHandled;
                 }
-                else {
-                    await disablePullRequestAutoMerge(gpr.id);
-                }
+                await disablePullRequestAutoMerge(gpr.id);
             }
             if (!canMergePr(gpr, mode))
                 return MergeResult.Unmergeable;

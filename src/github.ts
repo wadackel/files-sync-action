@@ -114,6 +114,8 @@ export enum MergeResult {
 export type GitHubRepository = {
   owner: string;
   name: string;
+  /** The branch pull requests are opened against: the branch after `@` in the repository name, or the default branch. */
+  baseBranch: string;
   /** Reads the head of the branch pull requests are opened against. */
   getBaseBranch: () => Promise<Branch>;
   /** Moves the branch to the base branch's head, creating it when it does not exist. */
@@ -488,6 +490,7 @@ export const createGitHubRepository = async ({
   return {
     owner: defaults.owner,
     name: defaults.repo,
+    baseBranch: targetBranch,
 
     getBaseBranch,
 

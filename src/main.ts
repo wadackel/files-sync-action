@@ -157,7 +157,9 @@ const run = async (): Promise<number> => {
           sign,
         });
         if (result !== null) {
-          prUrls.add(result.pullRequestUrl);
+          if (result.pullRequestUrl !== null) {
+            prUrls.add(result.pullRequestUrl);
+          }
           for (const filename of result.syncedFiles) {
             syncedFiles.add(filename);
           }

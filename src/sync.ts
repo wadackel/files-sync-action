@@ -76,15 +76,20 @@ export type PullRequestBodyData = {
   deleted: { path: string }[];
 };
 
+export type PullRequestTemplates = {
+  title: string;
+  /** Renders `pull_request.body` with the footer appended, once the changes are known. */
+  renderBody: (data: PullRequestBodyData) => string;
+  /** The merge commit message, or null when the merge keeps the message GitHub generates. */
+  mergeCommit: { headline: string; body: string | null } | null;
+};
+
 export type PatternTemplates = {
   /** The branch the pattern synchronizes through, the same for every repository of the pattern. */
   branch: string;
   commitMessage: string;
-  pullRequestTitle: string;
-  /** Renders `pull_request.body` with the footer appended, once the changes are known. */
-  renderPullRequestBody: (data: PullRequestBodyData) => string;
-  /** The merge commit message, or null when the merge keeps the message GitHub generates. */
-  mergeCommit: { headline: string; body: string | null } | null;
+  /** The pull request's templates, or null when `pull_request.disabled` is true and no pull request is opened. */
+  pullRequest: PullRequestTemplates | null;
 };
 
 /**
@@ -172,12 +177,47 @@ const compilePullRequestBody = ({
   return renderBody;
 };
 
+const renderPullRequestTemplates = ({
+  config,
+  index,
+}: {
+  config: EntryConfig;
+  index: number;
+}): PullRequestTemplates => {
+  const title = renderIn(`patterns.${index} - Render pull request error: `)(config.pull_request.title, {
+    repository: GH_REPOSITORY,
+    index,
+  });
+  const renderBody = compilePullRequestBody({
+    template: [config.pull_request.body, PR_FOOTER].join('\n'),
+    index,
+  });
+
+  const { mode, commit: cc } = config.pull_request.merge;
+  let mergeCommit: PullRequestTemplates['mergeCommit'] = null;
+  if (mode !== 'disabled' && cc.format) {
+    const renderMergeMessage = renderIn(`patterns.${index} - Render merge commit message error: `);
+    const message = renderMergeMessage(cc.format, {
+      prefix: cc.prefix ?? '',
+      subject: cc.subject ? renderMergeMessage(cc.subject, { repository: GH_REPOSITORY, index }) : '',
+      repository: GH_REPOSITORY,
+      index,
+    });
+    // Merge commit specifically needs headline to be separate
+    mergeCommit = splitCommitMessage(message);
+  }
+
+  return { title, renderBody, mergeCommit };
+};
+
 /**
  * Renders the templates of a pattern before any repository is written to, so
  * that a template error leaves every repository untouched. Their data has
  * nothing about the target, so every repository of the pattern gets the same
  * result. Only the pull request body needs the changes, which are known once
- * the files are committed: it is compiled here and rendered later.
+ * the files are committed: it is compiled here and rendered later. With
+ * `pull_request.disabled`, the pull request's templates are never used, so
+ * they are not rendered, as the merge commit's are not without a merge.
  */
 export const renderPatternTemplates = ({ config, index }: { config: EntryConfig; index: number }): PatternTemplates => {
   const branch = renderIn(`patterns.${index} - Render branch name error: `)(config.branch.format, {
@@ -194,30 +234,9 @@ export const renderPatternTemplates = ({ config, index }: { config: EntryConfig;
     index,
   });
 
-  const pullRequestTitle = renderIn(`patterns.${index} - Render pull request error: `)(config.pull_request.title, {
-    repository: GH_REPOSITORY,
-    index,
-  });
-  const renderPullRequestBody = compilePullRequestBody({
-    template: [config.pull_request.body, PR_FOOTER].join('\n'),
-    index,
-  });
+  const pullRequest = config.pull_request.disabled ? null : renderPullRequestTemplates({ config, index });
 
-  const { mode, commit: cc } = config.pull_request.merge;
-  let mergeCommit: PatternTemplates['mergeCommit'] = null;
-  if (mode !== 'disabled' && cc.format) {
-    const renderMergeMessage = renderIn(`patterns.${index} - Render merge commit message error: `);
-    const message = renderMergeMessage(cc.format, {
-      prefix: cc.prefix ?? '',
-      subject: cc.subject ? renderMergeMessage(cc.subject, { repository: GH_REPOSITORY, index }) : '',
-      repository: GH_REPOSITORY,
-      index,
-    });
-    // Merge commit specifically needs headline to be separate
-    mergeCommit = splitCommitMessage(message);
-  }
-
-  return { branch, commitMessage, pullRequestTitle, renderPullRequestBody, mergeCommit };
+  return { branch, commitMessage, pullRequest };
 };
 
 const parseConfiguredRepository = (name: string): RepositoryName => {
@@ -273,6 +292,9 @@ export type SyncTarget = {
  * repository: they would share one pull request, and each would overwrite the
  * other's commits. `owner/repo` and `owner/repo@main` conflict even when
  * main is the default branch, which is not known before the first request.
+ * For the same reason, two targets with `pull_request.disabled` conflict even
+ * when their branch is the base, which both would push to without losing
+ * commits: a branch that is not the base is reset to the base by each of them.
  */
 export const checkSyncBranches = (targets: SyncTarget[]): void => {
   const firstByKey = new Map<string, SyncTarget>();
@@ -329,8 +351,9 @@ export type SyncRepositoryParams = {
 };
 
 export type SyncRepositoryResult = {
-  pullRequestUrl: string;
-  /** The files the pull request changes or deletes. */
+  /** The pull request opened or updated, or null when `pull_request.disabled` is true. */
+  pullRequestUrl: string | null;
+  /** The files the pushed branch changes or deletes. */
   syncedFiles: string[];
 };
 
@@ -425,6 +448,11 @@ const commitUnlessSynced = async ({
  * the base, closes the existing pull request, deletes the branch, and returns
  * null. Without a pull request, when the base branch already has the synced
  * content, returns null without writing anything.
+ *
+ * With `pull_request.disabled`, no pull request is looked up, opened or
+ * closed: the branch is only pushed, and may then be the base branch itself,
+ * which is never deleted. Without it, a branch that is the base fails before
+ * any write.
  */
 export const syncRepository = async ({
   repo,
@@ -437,15 +465,28 @@ export const syncRepository = async ({
   sign,
 }: SyncRepositoryParams): Promise<SyncRepositoryResult | null> => {
   const id = `patterns.${index} ${name}`;
-  const { branch, commitMessage: message } = templates;
+  const { branch, commitMessage: message, pullRequest: prTemplates } = templates;
 
   info('Repository', name);
   info('Branch', branch);
 
+  // A commit on the base branch lands without review, so it is pushed there
+  // only when no pull request is wanted, and never by moving the base back.
+  const toBase = branch === repo.baseBranch;
+  if (toBase && prTemplates !== null) {
+    throw new ContextError(
+      `${id} - Sync branch error: `,
+      new Error(
+        `The branch "${branch}" is the base branch of the repository, so the files would be committed to it without a pull request. Give branch.format another branch name, or set pull_request.disabled to true to push to the base branch directly.`,
+      ),
+    );
+  }
+
   // Find existing PR
-  const existingPr = await repo
-    .findExistingPullRequestByBranch(branch)
-    .catch(rethrow(`${id} - Find existing pull request error: `));
+  const existingPr =
+    prTemplates === null
+      ? null
+      : await repo.findExistingPullRequestByBranch(branch).catch(rethrow(`${id} - Find existing pull request error: `));
   core.debug(`existing pull request: ${json(existingPr)}`);
 
   const commitFiles: CommitFile[] = files.map((file) => ({
@@ -468,7 +509,9 @@ export const syncRepository = async ({
       parent,
       branch,
       message,
-      force: cfg.pull_request.force,
+      // With pull_request.disabled, the commit is always a child of the branch head
+      // just read, so a forced update would only drop a push made meanwhile.
+      force: prTemplates === null ? false : cfg.pull_request.force,
       sign,
       files: commitFiles,
       deleteFiles: deleteFiles.map((deleteFile) => ({
@@ -522,17 +565,25 @@ export const syncRepository = async ({
     }
     logTruncated(synced);
 
-    const b = await repo.createBranch(branch).catch(rethrow(`${id} - Create branch error: `));
-    parent = b.sha;
-    info('Branch SHA', parent);
-    ({ commit, created } = await commitOnto(parent, null));
+    if (toBase) {
+      // The base is its own head: a tree it already has gets no commit.
+      parent = base.sha;
+      info('Branch SHA', parent);
+      const head = await repo.getCommit(base.sha).catch(checkError);
+      ({ commit, created } = await commitOnto(parent, head));
+    } else {
+      const b = await repo.createBranch(branch).catch(rethrow(`${id} - Create branch error: `));
+      parent = b.sha;
+      info('Branch SHA', parent);
+      ({ commit, created } = await commitOnto(parent, null));
+    }
   }
   core.debug(`commit: ${json(commit)}`);
   info('Commit SHA', commit.sha);
   if (created) {
     info('Commit', `"${commit.message}"`);
   } else {
-    info('Commit', 'Skipped — the pull request branch already has the synced content.');
+    info('Commit', `Skipped — the ${toBase ? 'base' : 'pull request'} branch already has the synced content.`);
   }
 
   const diff = await repo
@@ -550,16 +601,25 @@ export const syncRepository = async ({
       core.debug(`${name}: #${existingPr.number} closed`);
     }
 
-    await repo.deleteBranch(branch).catch(rethrow(`${id} - Delete branch error: `));
-    core.debug(`${name}: branch "${branch}" deleted`);
+    if (!toBase) {
+      await repo.deleteBranch(branch).catch(rethrow(`${id} - Delete branch error: `));
+      core.debug(`${name}: branch "${branch}" deleted`);
+    }
     return null;
+  }
+
+  const syncedFiles = diff.map((d) => d.filename);
+  if (prTemplates === null) {
+    info('Pull Request', 'None — pull_request.disabled is true, so the branch is only pushed.');
+    info('Status', 'Complete');
+    return { pullRequestUrl: null, syncedFiles };
   }
 
   // Create Pull Request
   const sources = new Map(files.map((f) => [f.to, f.from]));
   let body: string;
   try {
-    body = templates.renderPullRequestBody({
+    body = prTemplates.renderBody({
       changes: diff
         .filter((d) => d.status !== 'removed')
         .map((d) => ({
@@ -586,7 +646,7 @@ export const syncRepository = async ({
   const pr = await repo
     .createOrUpdatePullRequest({
       number: existingPr?.number ?? null,
-      title: templates.pullRequestTitle,
+      title: prTemplates.title,
       body: fitted.body,
       branch,
     })
@@ -630,8 +690,8 @@ export const syncRepository = async ({
         number: pr.number,
         mode: mergeCfg.mode,
         strategy: mergeCfg.strategy,
-        commitHeadline: templates.mergeCommit?.headline ?? null,
-        commitBody: templates.mergeCommit?.body ?? null,
+        commitHeadline: prTemplates.mergeCommit?.headline ?? null,
+        commitBody: prTemplates.mergeCommit?.body ?? null,
       })
       .catch(rethrow(`${id} - PR merge error: `));
     info('Pull Request Merge', mergeRes);
@@ -646,7 +706,7 @@ export const syncRepository = async ({
 
   return {
     pullRequestUrl: pr.html_url,
-    syncedFiles: diff.map((d) => d.filename),
+    syncedFiles,
   };
 };
 

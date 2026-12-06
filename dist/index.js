@@ -52169,6 +52169,7 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
     return {
         owner: defaults.owner,
         name: defaults.repo,
+        baseBranch: targetBranch,
         getBaseBranch,
         createBranch: async (name) => {
             const base = await getBaseBranch();
@@ -52664,7 +52665,9 @@ const run = async () => {
                     sign,
                 });
                 if (result !== null) {
-                    prUrls.add(result.pullRequestUrl);
+                    if (result.pullRequestUrl !== null) {
+                        prUrls.add(result.pullRequestUrl);
+                    }
                     for (const filename of result.syncedFiles) {
                         syncedFiles.add(filename);
                     }
@@ -83572,31 +83575,12 @@ const compilePullRequestBody = ({ template, index, }) => {
     }
     return renderBody;
 };
-/**
- * Renders the templates of a pattern before any repository is written to, so
- * that a template error leaves every repository untouched. Their data has
- * nothing about the target, so every repository of the pattern gets the same
- * result. Only the pull request body needs the changes, which are known once
- * the files are committed: it is compiled here and rendered later.
- */
-const renderPatternTemplates = ({ config, index }) => {
-    const branch = renderIn(`patterns.${index} - Render branch name error: `)(config.branch.format, {
-        prefix: config.branch.prefix,
-        repository: convertValidBranchName(constants/* GH_REPOSITORY */.p$),
-        index,
-    });
-    const renderCommitMessage = renderIn(`patterns.${index} - Render commit message error: `);
-    const commitMessage = renderCommitMessage(config.commit.format, {
-        prefix: config.commit.prefix,
-        subject: renderCommitMessage(config.commit.subject, { repository: constants/* GH_REPOSITORY */.p$, index }),
+const renderPullRequestTemplates = ({ config, index, }) => {
+    const title = renderIn(`patterns.${index} - Render pull request error: `)(config.pull_request.title, {
         repository: constants/* GH_REPOSITORY */.p$,
         index,
     });
-    const pullRequestTitle = renderIn(`patterns.${index} - Render pull request error: `)(config.pull_request.title, {
-        repository: constants/* GH_REPOSITORY */.p$,
-        index,
-    });
-    const renderPullRequestBody = compilePullRequestBody({
+    const renderBody = compilePullRequestBody({
         template: [config.pull_request.body, constants/* PR_FOOTER */.lz].join('\n'),
         index,
     });
@@ -83613,7 +83597,32 @@ const renderPatternTemplates = ({ config, index }) => {
         // Merge commit specifically needs headline to be separate
         mergeCommit = splitCommitMessage(message);
     }
-    return { branch, commitMessage, pullRequestTitle, renderPullRequestBody, mergeCommit };
+    return { title, renderBody, mergeCommit };
+};
+/**
+ * Renders the templates of a pattern before any repository is written to, so
+ * that a template error leaves every repository untouched. Their data has
+ * nothing about the target, so every repository of the pattern gets the same
+ * result. Only the pull request body needs the changes, which are known once
+ * the files are committed: it is compiled here and rendered later. With
+ * `pull_request.disabled`, the pull request's templates are never used, so
+ * they are not rendered, as the merge commit's are not without a merge.
+ */
+const renderPatternTemplates = ({ config, index }) => {
+    const branch = renderIn(`patterns.${index} - Render branch name error: `)(config.branch.format, {
+        prefix: config.branch.prefix,
+        repository: convertValidBranchName(constants/* GH_REPOSITORY */.p$),
+        index,
+    });
+    const renderCommitMessage = renderIn(`patterns.${index} - Render commit message error: `);
+    const commitMessage = renderCommitMessage(config.commit.format, {
+        prefix: config.commit.prefix,
+        subject: renderCommitMessage(config.commit.subject, { repository: constants/* GH_REPOSITORY */.p$, index }),
+        repository: constants/* GH_REPOSITORY */.p$,
+        index,
+    });
+    const pullRequest = config.pull_request.disabled ? null : renderPullRequestTemplates({ config, index });
+    return { branch, commitMessage, pullRequest };
 };
 const parseConfiguredRepository = (name) => {
     const parsed = (0,config/* parseRepositoryName */.$M)(name);
@@ -83650,6 +83659,9 @@ const uniqueRepositories = ({ index, repositories, warn, }) => {
  * repository: they would share one pull request, and each would overwrite the
  * other's commits. `owner/repo` and `owner/repo@main` conflict even when
  * main is the default branch, which is not known before the first request.
+ * For the same reason, two targets with `pull_request.disabled` conflict even
+ * when their branch is the base, which both would push to without losing
+ * commits: a branch that is not the base is reset to the base by each of them.
  */
 const checkSyncBranches = (targets) => {
     const firstByKey = new Map();
@@ -83719,16 +83731,27 @@ const commitUnlessSynced = async ({ repo, head, parent, files, deleteFiles, ...p
  * the base, closes the existing pull request, deletes the branch, and returns
  * null. Without a pull request, when the base branch already has the synced
  * content, returns null without writing anything.
+ *
+ * With `pull_request.disabled`, no pull request is looked up, opened or
+ * closed: the branch is only pushed, and may then be the base branch itself,
+ * which is never deleted. Without it, a branch that is the base fails before
+ * any write.
  */
 const syncRepository = async ({ repo, name, index, config: cfg, templates, files, deleteFiles, sign, }) => {
     const id = `patterns.${index} ${name}`;
-    const { branch, commitMessage: message } = templates;
+    const { branch, commitMessage: message, pullRequest: prTemplates } = templates;
     (0,log/* info */.pq)('Repository', name);
     (0,log/* info */.pq)('Branch', branch);
+    // A commit on the base branch lands without review, so it is pushed there
+    // only when no pull request is wanted, and never by moving the base back.
+    const toBase = branch === repo.baseBranch;
+    if (toBase && prTemplates !== null) {
+        throw new errors/* ContextError */.af(`${id} - Sync branch error: `, new Error(`The branch "${branch}" is the base branch of the repository, so the files would be committed to it without a pull request. Give branch.format another branch name, or set pull_request.disabled to true to push to the base branch directly.`));
+    }
     // Find existing PR
-    const existingPr = await repo
-        .findExistingPullRequestByBranch(branch)
-        .catch((0,errors/* rethrow */.AL)(`${id} - Find existing pull request error: `));
+    const existingPr = prTemplates === null
+        ? null
+        : await repo.findExistingPullRequestByBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Find existing pull request error: `));
     core/* debug */.Yz(`existing pull request: ${(0,log/* json */.Pq)(existingPr)}`);
     const commitFiles = files.map((file) => ({
         path: file.to,
@@ -83748,7 +83771,9 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
         parent,
         branch,
         message,
-        force: cfg.pull_request.force,
+        // With pull_request.disabled, the commit is always a child of the branch head
+        // just read, so a forced update would only drop a push made meanwhile.
+        force: prTemplates === null ? false : cfg.pull_request.force,
         sign,
         files: commitFiles,
         deleteFiles: deleteFiles.map((deleteFile) => ({
@@ -83794,10 +83819,19 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
             return null;
         }
         logTruncated(synced);
-        const b = await repo.createBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Create branch error: `));
-        parent = b.sha;
-        (0,log/* info */.pq)('Branch SHA', parent);
-        ({ commit, created } = await commitOnto(parent, null));
+        if (toBase) {
+            // The base is its own head: a tree it already has gets no commit.
+            parent = base.sha;
+            (0,log/* info */.pq)('Branch SHA', parent);
+            const head = await repo.getCommit(base.sha).catch(checkError);
+            ({ commit, created } = await commitOnto(parent, head));
+        }
+        else {
+            const b = await repo.createBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Create branch error: `));
+            parent = b.sha;
+            (0,log/* info */.pq)('Branch SHA', parent);
+            ({ commit, created } = await commitOnto(parent, null));
+        }
     }
     core/* debug */.Yz(`commit: ${(0,log/* json */.Pq)(commit)}`);
     (0,log/* info */.pq)('Commit SHA', commit.sha);
@@ -83805,7 +83839,7 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
         (0,log/* info */.pq)('Commit', `"${commit.message}"`);
     }
     else {
-        (0,log/* info */.pq)('Commit', 'Skipped — the pull request branch already has the synced content.');
+        (0,log/* info */.pq)('Commit', `Skipped — the ${toBase ? 'base' : 'pull request'} branch already has the synced content.`);
     }
     const diff = await repo
         .compareCommits(existingPr !== null ? existingPr.base.sha : parent, commit.sha)
@@ -83819,15 +83853,23 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
             await repo.closePullRequest(existingPr.number).catch((0,errors/* rethrow */.AL)(`${id} - Close pull request error: `));
             core/* debug */.Yz(`${name}: #${existingPr.number} closed`);
         }
-        await repo.deleteBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Delete branch error: `));
-        core/* debug */.Yz(`${name}: branch "${branch}" deleted`);
+        if (!toBase) {
+            await repo.deleteBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Delete branch error: `));
+            core/* debug */.Yz(`${name}: branch "${branch}" deleted`);
+        }
         return null;
+    }
+    const syncedFiles = diff.map((d) => d.filename);
+    if (prTemplates === null) {
+        (0,log/* info */.pq)('Pull Request', 'None — pull_request.disabled is true, so the branch is only pushed.');
+        (0,log/* info */.pq)('Status', 'Complete');
+        return { pullRequestUrl: null, syncedFiles };
     }
     // Create Pull Request
     const sources = new Map(files.map((f) => [f.to, f.from]));
     let body;
     try {
-        body = templates.renderPullRequestBody({
+        body = prTemplates.renderBody({
             changes: diff
                 .filter((d) => d.status !== 'removed')
                 .map((d) => ({
@@ -83853,7 +83895,7 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
     const pr = await repo
         .createOrUpdatePullRequest({
         number: existingPr?.number ?? null,
-        title: templates.pullRequestTitle,
+        title: prTemplates.title,
         body: fitted.body,
         branch,
     })
@@ -83896,8 +83938,8 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
             number: pr.number,
             mode: mergeCfg.mode,
             strategy: mergeCfg.strategy,
-            commitHeadline: templates.mergeCommit?.headline ?? null,
-            commitBody: templates.mergeCommit?.body ?? null,
+            commitHeadline: prTemplates.mergeCommit?.headline ?? null,
+            commitBody: prTemplates.mergeCommit?.body ?? null,
         })
             .catch((0,errors/* rethrow */.AL)(`${id} - PR merge error: `));
         (0,log/* info */.pq)('Pull Request Merge', mergeRes);
@@ -83909,7 +83951,7 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
     (0,log/* info */.pq)('Status', 'Complete');
     return {
         pullRequestUrl: pr.html_url,
-        syncedFiles: diff.map((d) => d.filename),
+        syncedFiles,
     };
 };
 const createFailureControl = ({ continueOnFailure, pause }) => {

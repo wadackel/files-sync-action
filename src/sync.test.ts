@@ -71,6 +71,7 @@ const binaryBlobSha = 'ad52722b9907e27276a71e5033d55b1dd8d60648';
 const createRepo = (overrides: Partial<GitHubRepository> = {}): GitHubRepository => ({
   owner: 'owner',
   name: 'repo',
+  baseBranch: 'main',
   findExistingPullRequestByBranch: vi.fn(async () => null),
   getBaseBranch: vi.fn(async () => ({ name: 'main', sha: 'branch-sha' })),
   // Every tree is one the synced files are not in yet.
@@ -797,6 +798,118 @@ test('keeps the branch when the merge did not happen, and passes no message with
   expect(repo.deleteBranch).not.toHaveBeenCalled();
 });
 
+const pullRequestCallsOf = (repo: GitHubRepository) => ({
+  findExistingPullRequestByBranch: repo.findExistingPullRequestByBranch,
+  closePullRequest: repo.closePullRequest,
+  createOrUpdatePullRequest: repo.createOrUpdatePullRequest,
+  mergePullRequest: repo.mergePullRequest,
+  addPullRequestLabels: repo.addPullRequestLabels,
+  addPullRequestReviewers: repo.addPullRequestReviewers,
+  addPullRequestAssignees: repo.addPullRequestAssignees,
+});
+
+test('with pull_request.disabled, pushes the branch without any pull request request', async () => {
+  const repo = createRepo();
+
+  const result = await syncRepository(
+    params(repo, {
+      pull_request: {
+        disabled: true,
+        force: true,
+        labels: ['sync'],
+        reviewers: ['@alice'],
+        assignees: ['@bob'],
+        merge: { mode: 'immediate', delete_branch: true },
+      },
+    }),
+  );
+
+  expect(repo.createBranch).toHaveBeenCalledWith(BRANCH);
+  // The branch was just moved to the base, so the commit is a fast-forward and a push made meanwhile fails the update.
+  expect(repo.commit).toHaveBeenCalledWith(
+    expect.objectContaining({ parent: 'branch-sha', branch: BRANCH, force: false }),
+  );
+  for (const [name, fn] of Object.entries(pullRequestCallsOf(repo))) {
+    expect(fn, name).not.toHaveBeenCalled();
+  }
+  expect(repo.deleteBranch).not.toHaveBeenCalled();
+  expect(result).toEqual({ pullRequestUrl: null, syncedFiles: ['a.txt', 'out/b.txt', 'old.txt'] });
+  expect(infoLog()).toMatchObject({
+    'Pull Request': 'None — pull_request.disabled is true, so the branch is only pushed.',
+    Status: 'Complete',
+  });
+});
+
+test('with pull_request.disabled, deletes the pushed branch when it has no diff from the base', async () => {
+  const repo = createRepo({ compareCommits: vi.fn(async () => []) });
+
+  const result = await syncRepository(params(repo, { pull_request: { disabled: true } }));
+
+  expect(repo.deleteBranch).toHaveBeenCalledExactlyOnceWith(BRANCH);
+  expect(repo.closePullRequest).not.toHaveBeenCalled();
+  expect(result).toBeNull();
+});
+
+test.each([
+  { name: 'the default branch', baseBranch: 'main', format: 'main' },
+  { name: 'the branch after @', baseBranch: 'dev', format: 'dev' },
+])('fails before any request when the branch is $name and a pull request is wanted', async ({ baseBranch, format }) => {
+  const repo = createRepo({ baseBranch });
+
+  const error = await syncRepository(params(repo, { branch: { format } })).catch((e: unknown) => e);
+
+  expect(error).toBeInstanceOf(ContextError);
+  expect((error as ContextError).message).toBe(
+    `patterns.0 owner/repo - Sync branch error: Error: The branch "${format}" is the base branch of the repository, so the files would be committed to it without a pull request. Give branch.format another branch name, or set pull_request.disabled to true to push to the base branch directly.`,
+  );
+  expect(repo.getBaseBranch).not.toHaveBeenCalled();
+  expect(repo.findExistingPullRequestByBranch).not.toHaveBeenCalled();
+  for (const [name, fn] of Object.entries(writesOf(repo))) {
+    expect(fn, name).not.toHaveBeenCalled();
+  }
+});
+
+test('with pull_request.disabled and the base as the branch, commits onto the base without moving it back', async () => {
+  const repo = createRepo();
+
+  const result = await syncRepository(
+    params(repo, { branch: { format: 'main' }, pull_request: { disabled: true, force: true } }),
+  );
+
+  expect(repo.createBranch).not.toHaveBeenCalled();
+  expect(repo.getCommit).toHaveBeenCalledExactlyOnceWith('branch-sha');
+  // A push to the base made meanwhile fails the update instead of being dropped, whatever force says.
+  expect(repo.commit).toHaveBeenCalledWith(
+    expect.objectContaining({ parent: 'branch-sha', tree: 'new-tree', branch: 'main', force: false }),
+  );
+  expect(repo.compareCommits).toHaveBeenCalledWith('branch-sha', 'commit-sha');
+  for (const [name, fn] of Object.entries(pullRequestCallsOf(repo))) {
+    expect(fn, name).not.toHaveBeenCalled();
+  }
+  expect(repo.deleteBranch).not.toHaveBeenCalled();
+  expect(result).toEqual({ pullRequestUrl: null, syncedFiles: ['a.txt', 'out/b.txt', 'old.txt'] });
+});
+
+test('with pull_request.disabled and the base as the branch, neither commits nor deletes the base when its tree has the files', async () => {
+  // The listing is truncated, so only writing the tree shows that the base already has the files.
+  const repo = createRepo({
+    getTree: vi.fn(async () => ({ truncated: true, entries: [] })),
+    createTree: vi.fn(async () => 'old-tree'),
+    compareCommits: vi.fn(async () => []),
+  });
+
+  const result = await syncRepository(params(repo, { branch: { format: 'main' }, pull_request: { disabled: true } }));
+
+  expect(repo.commit).not.toHaveBeenCalled();
+  expect(repo.compareCommits).toHaveBeenCalledWith('branch-sha', 'branch-sha');
+  expect(repo.deleteBranch).not.toHaveBeenCalled();
+  expect(result).toBeNull();
+  expect(infoLog()).toMatchObject({
+    Commit: 'Skipped — the base branch already has the synced content.',
+    Status: 'Skipping — no changes detected.',
+  });
+});
+
 test('names the pattern, the repository and the step in the error of a failed step', async () => {
   const cause = new Error('boom');
   const repo = createRepo({
@@ -846,10 +959,12 @@ test('renders the templates of a pattern from the source repository and the inde
   expect(templates).toMatchObject({
     branch: 'sync/source-repo-2',
     commitMessage: 'build: sync files with `source/repo`',
-    pullRequestTitle: 'Sync 2 from source/repo',
-    mergeCommit: { headline: 'source/repo', body: '\n2' },
+    pullRequest: {
+      title: 'Sync 2 from source/repo',
+      mergeCommit: { headline: 'source/repo', body: '\n2' },
+    },
   });
-  expect(templates.renderPullRequestBody({ changes: [{ from: 'a', to: 'b' }], deleted: [] })).toMatch(/^Sync#7: b\n/);
+  expect(templates.pullRequest?.renderBody({ changes: [{ from: 'a', to: 'b' }], deleted: [] })).toMatch(/^Sync#7: b\n/);
 });
 
 test.each([
@@ -932,7 +1047,7 @@ test.each([
 ])('leaves to the real render a pull request body that $name', ({ body }) => {
   const templates = renderPatternTemplates({ config: configOf({ pull_request: { body } }), index: 0 });
 
-  expect(templates.renderPullRequestBody({ changes: [{ from: 'x.txt', to: 'x.txt' }], deleted: [] })).toMatch(
+  expect(templates.pullRequest?.renderBody({ changes: [{ from: 'x.txt', to: 'x.txt' }], deleted: [] })).toMatch(
     /^first: x\.txt\n/,
   );
 });
@@ -944,14 +1059,34 @@ test('renders no merge commit message when the merge is disabled or has no forma
     renderPatternTemplates({
       config: configOf({ pull_request: { merge: { mode: 'disabled', commit: broken } } }),
       index: 0,
-    }).mergeCommit,
+    }).pullRequest?.mergeCommit,
   ).toBeNull();
   expect(
     renderPatternTemplates({
       config: configOf({ pull_request: { merge: { mode: 'immediate', commit: { subject: 'x' } } } }),
       index: 0,
-    }).mergeCommit,
+    }).pullRequest?.mergeCommit,
   ).toBeNull();
+});
+
+test('renders no pull request template with pull_request.disabled, so a broken one does not stop the run', () => {
+  const templates = renderPatternTemplates({
+    config: configOf({
+      pull_request: {
+        disabled: true,
+        title: '<%- missing %>',
+        body: '<% if ( %>',
+        merge: { mode: 'immediate', commit: { format: '<%- missing.x %>' } },
+      },
+    }),
+    index: 0,
+  });
+
+  expect(templates).toEqual({
+    branch: 'files-sync/source-repo-0',
+    commitMessage: 'chore: sync files with `source/repo`',
+    pullRequest: null,
+  });
 });
 
 test.each([
@@ -1168,7 +1303,7 @@ const renderDefaultBody = (data: { changes: { from: string; to: string }[]; dele
   renderPatternTemplates({
     config: resolveEntryConfig(undefined, { files: [], repositories: [] }),
     index: 0,
-  }).renderPullRequestBody(data);
+  }).pullRequest!.renderBody(data);
 
 test('sends a pull request body within the limit as it renders', async () => {
   const repo = createRepo();

@@ -62,6 +62,10 @@ const run = async (): Promise<number> => {
     };
   }
 
+  // `inputs` keeps every value as a raw string; getBooleanInput rejects anything
+  // that is not a YAML 1.2 boolean instead of treating it as false.
+  const continueOnFailure = core.getBooleanInput('continue_on_failure');
+
   const config = await loadConfig(inputs.config_file)();
   if (T.isLeft(config)) {
     core.setFailed(`Load config error: ${inputs.config_file}#${config.left.message}`);
@@ -74,8 +78,8 @@ const run = async (): Promise<number> => {
   const prUrls = new Set<string>();
   const syncedFiles = new Set<string>();
 
-  // Repositories whose synchronization failed; retried once after every other
-  // repository has been processed.
+  // With `continue_on_failure`, repositories whose synchronization failed;
+  // retried once after every other repository has been processed.
   const failures: { id: string; sync: () => Promise<void> }[] = [];
 
   for (const [i, entry] of config.right.patterns.entries()) {
@@ -442,6 +446,10 @@ const run = async (): Promise<number> => {
         await sync();
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
+        if (!continueOnFailure) {
+          core.setFailed(message);
+          return 1;
+        }
         core.warning(`${message} (will retry at the end of the run)`);
         info('Status', 'Failed — continuing with the next repository.');
         failures.push({ id, sync });
@@ -465,7 +473,6 @@ const run = async (): Promise<number> => {
         core.error(message);
         info('Status', 'Failed on retry.');
         unrecovered.push(message);
-        await sleep(FAILURE_PAUSE_MS);
       }
     }
   }

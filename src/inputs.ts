@@ -10,6 +10,7 @@ const keys: [key: string, required: boolean][] = [
   ['gpg_email', false],
   ['gpg_private_key', false],
   ['gpg_passphrase', false],
+  ['continue_on_failure', true],
 ];
 
 export type Inputs = {
@@ -20,6 +21,7 @@ export type Inputs = {
   gpg_email: string | null;
   gpg_private_key: string | null;
   gpg_passphrase: string | null;
+  continue_on_failure: string;
 };
 
 export const getInputs = (): Inputs => {

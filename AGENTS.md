@@ -48,6 +48,7 @@ To test the action locally during development:
 process.env['INPUT_GITHUB_TOKEN'] = '...';
 process.env['INPUT_CONFIG_FILE'] = 'test.yaml';
 process.env['INPUT_GITHUB_API_URL'] = 'https://api.github.com';
+process.env['INPUT_CONTINUE_ON_FAILURE'] = 'false';
 process.env['GITHUB_SERVER_URL'] = 'https://github.com';
 process.env['GITHUB_REPOSITORY'] = 'local/test';
 process.env['GITHUB_RUN_ID'] = '0';

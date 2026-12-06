@@ -1,6 +1,4 @@
-import path from 'node:path';
 import ejs from 'ejs';
-import mm from 'micromatch';
 import { expect, test } from 'vitest';
 import { loadConfig } from './config.js';
 import { defaultEntryConfig } from './constants.js';
@@ -80,18 +78,6 @@ test('render returns a string rather than a promise', () => {
 
 test('a template renders values reached through a nested property', () => {
   expect(ejs.render('# <%- repository.name %>', { repository: { name: 'owner/repo' } })).toBe('# owner/repo');
-});
-
-// Mirrors the exclusion applied in src/main.ts, where each pattern is joined onto `from`.
-const exclude = (from: string, patterns: string[], paths: string[]): string[] =>
-  paths.filter((p) => patterns.every((e) => !mm.isMatch(p, path.join(from, e))));
-
-test.each([
-  ['a top-level glob leaves nested files in place', ['*.txt'], ['dir/sub/b.txt', 'dir/c.js']],
-  ['a recursive glob removes nested files too', ['**/*.txt'], ['dir/c.js']],
-  ['an unmatched glob removes nothing', ['*.md'], ['dir/a.txt', 'dir/sub/b.txt', 'dir/c.js']],
-])('exclude: %s', (_name, patterns, expected) => {
-  expect(exclude('dir', patterns, ['dir/a.txt', 'dir/sub/b.txt', 'dir/c.js'])).toEqual(expected);
 });
 
 test('the end-to-end fixture config parses into the documented shape', async () => {

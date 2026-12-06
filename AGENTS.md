@@ -81,7 +81,7 @@ The main execution flow:
 1. **Load Signing Key**: When the `gpg_*` inputs are set, read, decrypt and check the GPG key (`loadCommitSignature()` in `src/signing.ts`), failing before any repository is touched
 2. **Load Configuration**: Parse `.github/files-sync-config.yaml` (or custom path) using Zod schemas
 3. **Process Patterns**: Iterate through each pattern in the configuration
-4. **Resolve Files**: Expand file/directory paths, apply exclusions, optionally render with EJS templates
+4. **Resolve Files**: Expand file/directory paths, apply exclusions, optionally render with EJS templates (`resolveFiles()` in `src/resolve.ts`)
 5. **Repository Operations**: For each target repository (`syncRepository()` in `src/sync.ts`):
    - Initialize repository
    - Find existing PR
@@ -101,6 +101,7 @@ The main execution flow:
 - **src/inputs.ts**: GitHub Actions input parsing and validation
 - **src/signing.ts**: `loadCommitSignature()` checks the `gpg_*` inputs at startup, masks the key and passphrase, and decrypts the key once; `buildCommitSignature()` signs each commit with it
 - **src/sync.ts**: `syncRepository()` synchronizes one repository through a `GitHubRepository`, and `createFailureControl()` stops the run at a failure or, with `continue_on_failure`, retries failed repositories once at the end
+- **src/resolve.ts**: `resolveFiles()` reads the files of one pattern: normalizes `from` and `to`, expands directories (following symbolic links and failing on a link cycle), applies `exclude` relative to `from`, rejects a `to` that cannot be a file in a Git tree, and renders templates
 - **src/tree.ts**: Compares files with a tree listing without writing: `gitBlobSha()`, `hasFiles()` and `hasSameOtherFiles()`
 - **src/errors.ts**: `ContextError` for adding context to an error, and `formatError` for the failure log
 - **src/log.ts**: Log helpers shared by `src/main.ts` and `src/sync.ts`, including `logFailure()`
@@ -142,7 +143,7 @@ Files can be specified as:
 - Simple string: `"tsconfig.json"` (from and to are the same)
 - Detailed object: `{ from: "workflows/ci.yaml", to: ".github/workflows/ci.yaml", exclude: ["*.txt"] }`
 
-Directories are expanded using `fast-glob` and exclusions use `micromatch` patterns.
+Directories are expanded by `resolveFiles()` in `src/resolve.ts`, and exclusions use `micromatch` patterns matched against the path relative to `from`. Absolute `from` and `to` paths are rejected by the config schema in `src/config.ts`.
 
 ### EJS Templates
 
@@ -182,6 +183,7 @@ Tests use Vitest. The test suite covers:
 
 - Utility functions (src/utils.test.ts)
 - Failure log formatting (src/errors.test.ts)
+- Resolving the files of a pattern against a temporary directory: `./` paths, `exclude`, symbolic links and their cycles, invalid `to` paths (src/resolve.test.ts)
 - Checking the signing inputs and signing commits with generated keys (src/signing.test.ts)
 - Retrying requests and waiting out rate limits against a fake `fetch` (src/octokit.test.ts)
 - Synchronizing one repository against a fake `GitHubRepository`, or against a fake GitHub REST API where its answers matter (such as the 404 for a listing of the empty tree), and continuing or retrying after a failure (src/sync.test.ts)

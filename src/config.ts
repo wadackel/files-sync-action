@@ -61,9 +61,21 @@ export const settingsConfigSchema = z
   .partial();
 export type SettingsConfig = z.infer<typeof settingsConfigSchema>;
 
+// An empty `to` or one ending with "/" is valid for a directory and is checked
+// per file once directories are expanded; an absolute path is never valid.
+const fromPathSchema = z
+  .string()
+  .refine((p) => !path.isAbsolute(p), { message: 'must be a path relative to the workspace, not an absolute path' });
+const toPathSchema = z.string().refine((p) => !path.posix.isAbsolute(p), {
+  message: 'must be a path relative to the root of the target repository, not an absolute path',
+});
+const filePathSchema = z.string().refine((p) => !path.isAbsolute(p) && !path.posix.isAbsolute(p), {
+  message: 'must be a relative path, not an absolute path',
+});
+
 export const fileConfigSchema = z.object({
-  from: z.string(),
-  to: z.string(),
+  from: fromPathSchema,
+  to: toPathSchema,
   exclude: z.array(z.string()).optional(),
 });
 export type FileConfig = z.infer<typeof fileConfigSchema>;
@@ -78,7 +90,7 @@ export const templateConfigSchema = z.record(z.string(), z.any());
 export type TemplateConfig = z.infer<typeof templateConfigSchema>;
 
 export const patternConfigSchema = z.object({
-  files: z.array(z.union([z.string(), fileConfigSchema])),
+  files: z.array(z.union([filePathSchema, fileConfigSchema])),
   delete_files: z.array(z.union([z.string(), deleteFileConfigSchema])).optional(),
   repositories: z.array(z.string()),
   commit: commitConfigSchema.optional(),

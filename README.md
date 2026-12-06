@@ -401,7 +401,11 @@ Please refer to the [documentation](<%- repository.url %>) for details on the Ac
 
 Configure the details of the files to synchronize. When synchronizing a directory, you can use `exclude` to exclude only certain file patterns.
 
-Each `exclude` pattern is resolved relative to `from` and matched against the whole path, so `'*.txt'` only excludes text files sitting directly in the directory. Use `'**/*.txt'` to also exclude the ones in subdirectories. Specifying `exclude` on an entry that points at a single file has no effect and logs a warning.
+Each `exclude` pattern is matched against the path relative to `from`, so `'*.txt'` only excludes text files sitting directly in the directory. Use `'**/*.txt'` to also exclude the ones in subdirectories. Specifying `exclude` on an entry that points at a single file has no effect and logs a warning.
+
+`from` is relative to the workspace and `to` to the root of the target repository; absolute paths are rejected when the configuration is loaded. A leading `./` is allowed. When `from` is a single file, `to` must name a file: an empty `to`, or one ending with `/`, fails before anything is written. When `from` is a directory, an empty `to` synchronizes its contents into the repository root.
+
+A directory is expanded with its symbolic links followed, skipping entries whose name starts with a dot. A symbolic link that points back at one of its own parent directories fails the run, naming the link.
 
 | Key       | Required | Type       | Description                                                                                                                                 |
 | :-------- | :------- | :--------- | :------------------------------------------------------------------------------------------------------------------------------------------ |

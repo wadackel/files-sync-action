@@ -22,7 +22,6 @@
     "@actions/github": "^9.0.0",
     "deepmerge-ts": "^8.0.2",
     "ejs": "^6.0.1",
-    "fast-glob": "^3.3.3",
     "micromatch": "^4.0.8",
     "openpgp": "^6.3.0",
     "yaml": "^2.9.0",

@@ -83418,21 +83418,25 @@ const createGitHubRepository = async ({ octokit, name }) => {
         });
     };
     //--- MERGE SUPPORT END ---
+    const getBaseBranch = async () => {
+        const { data: base } = await octokit.rest.git.getRef({
+            ...defaults,
+            ref: `heads/${targetBranch}`,
+        });
+        return { name: targetBranch, sha: base.object.sha };
+    };
     return {
         owner: defaults.owner,
         name: defaults.repo,
+        getBaseBranch,
         createBranch: async (name) => {
-            // get base branch
-            const { data: base } = await octokit.rest.git.getRef({
-                ...defaults,
-                ref: `heads/${targetBranch}`,
-            });
+            const base = await getBaseBranch();
             // update exisiting branch
             const updated = await octokit.rest.git
                 .updateRef({
                 ...defaults,
                 ref: `heads/${name}`,
-                sha: base.object.sha,
+                sha: base.sha,
                 force: true,
             })
                 .then(({ data }) => data, () => null);
@@ -83446,7 +83450,7 @@ const createGitHubRepository = async ({ octokit, name }) => {
             const { data: ref } = await octokit.rest.git.createRef({
                 ...defaults,
                 ref: `refs/heads/${name}`,
-                sha: base.object.sha,
+                sha: base.sha,
             });
             return {
                 name,
@@ -83515,6 +83519,19 @@ const createGitHubRepository = async ({ octokit, name }) => {
                 tree: updatedTreeItems,
             });
             return newTree.sha;
+        },
+        getTree: async (sha) => {
+            const { data: tree } = await octokit.rest.git.getTree({
+                ...defaults,
+                recursive: 'true',
+                tree_sha: sha,
+            });
+            return {
+                truncated: tree.truncated,
+                entries: tree.tree.flatMap(({ path, mode, type, sha }) => path !== undefined && mode !== undefined && type !== undefined && sha !== undefined
+                    ? [{ path, mode, type, sha }]
+                    : []),
+            };
         },
         getCommit: async (sha) => {
             const { data: commit } = await octokit.rest.git.getCommit({
@@ -83753,7 +83770,7 @@ __nccwpck_require__.a(module, async (__webpack_handle_async_dependencies__, __we
 /* harmony import */ var _github_js__WEBPACK_IMPORTED_MODULE_9__ = __nccwpck_require__(1678);
 /* harmony import */ var _inputs_js__WEBPACK_IMPORTED_MODULE_10__ = __nccwpck_require__(9481);
 /* harmony import */ var _log_js__WEBPACK_IMPORTED_MODULE_11__ = __nccwpck_require__(7416);
-/* harmony import */ var _sync_js__WEBPACK_IMPORTED_MODULE_12__ = __nccwpck_require__(5102);
+/* harmony import */ var _sync_js__WEBPACK_IMPORTED_MODULE_12__ = __nccwpck_require__(440);
 
 
 
@@ -83938,7 +83955,7 @@ __webpack_async_result__();
 
 /***/ }),
 
-/***/ 5102:
+/***/ 440:
 /***/ ((__unused_webpack_module, __webpack_exports__, __nccwpck_require__) => {
 
 
@@ -83961,6 +83978,41 @@ var errors = __nccwpck_require__(1967);
 var github = __nccwpck_require__(1678);
 // EXTERNAL MODULE: ./src/log.ts
 var log = __nccwpck_require__(7416);
+// EXTERNAL MODULE: external "node:crypto"
+var external_node_crypto_ = __nccwpck_require__(7598);
+;// CONCATENATED MODULE: ./src/tree.ts
+
+/** The SHA Git gives a blob of `content`, written as UTF-8, as the GitHub API writes it. */
+const gitBlobSha = (content) => {
+    const body = Buffer.from(content, 'utf8');
+    return (0,external_node_crypto_.createHash)('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
+};
+/** Whether `tree` has each file, with the same content and mode, and none of `deletePaths`. */
+const hasFiles = (tree, files, deletePaths) => {
+    const entries = new Map(tree.entries.map((e) => [e.path, e]));
+    return (files.every((file) => {
+        const entry = entries.get(file.path);
+        return entry?.type === 'blob' && entry.mode === file.mode && entry.sha === gitBlobSha(file.content);
+    }) && deletePaths.every((p) => !entries.has(p)));
+};
+/**
+ * Whether the two trees hold the same files apart from `files` and from
+ * `deletePaths` with everything under them. Only a file's own path is left
+ * out, so a file written over a directory, or under a path that is a file,
+ * leaves the trees different and the files are written as usual.
+ */
+const hasSameOtherFiles = (a, b, files, deletePaths) => {
+    const filePaths = new Set(files.map((f) => f.path));
+    const others = (tree) => new Map(tree.entries
+        .filter((e) => e.type !== 'tree' &&
+        !filePaths.has(e.path) &&
+        !deletePaths.some((p) => e.path === p || e.path.startsWith(`${p}/`)))
+        .map((e) => [e.path, `${e.type} ${e.mode} ${e.sha}`]));
+    const ofA = others(a);
+    const ofB = others(b);
+    return ofA.size === ofB.size && [...ofA].every(([p, v]) => ofB.get(p) === v);
+};
+
 // EXTERNAL MODULE: external "node:path"
 var external_node_path_ = __nccwpck_require__(6760);
 // EXTERNAL MODULE: external "node:url"
@@ -85792,6 +85844,7 @@ const splitCommitMessage = (message) => {
 
 
 
+
 /**
  * The configuration of a pattern: the defaults, overridden by `settings`,
  * overridden by the pattern itself.
@@ -85814,21 +85867,42 @@ const renderIn = (context) => (template, data) => {
     }
 };
 /**
- * Commits the files onto `parent` and moves the branch to the commit, unless
- * the existing pull request's head is already what that would produce: with
- * `force`, a commit of the same tree on the base; without it, the same tree.
- * Then nothing is pushed, and the head is returned with `created: false`.
- * With `sign`, the head must also be verified, as every commit the action
- * creates is.
+ * Whether the existing pull request's head may stay as it is when it has the
+ * synced content: with `force`, it must be a single commit on the base; with
+ * `sign`, it must be verified, as every commit the action creates is.
  */
-const commitUnlessSynced = async ({ repo, existingPr, parent, files, deleteFiles, ...params }) => {
+const canKeepHead = ({ head, pr, force, sign, }) => (!force || (head.parents.length === 1 && head.parents[0] === pr.base.sha)) && (sign === null || head.verified);
+/**
+ * Whether writing the files onto `base` and deleting the paths gives the tree
+ * of `head`, read from tree listings without writing anything. Returns null
+ * when GitHub truncates a listing, as it does for a very large tree.
+ */
+const hasSyncedContent = async ({ repo, head, base, files, deletePaths, }) => {
+    const headTree = await repo.getTree(head);
+    if (headTree.truncated) {
+        return null;
+    }
+    if (!hasFiles(headTree, files, deletePaths)) {
+        return false;
+    }
+    if (base === null) {
+        return true;
+    }
+    const baseTree = await repo.getTree(base);
+    if (baseTree.truncated) {
+        return null;
+    }
+    return hasSameOtherFiles(baseTree, headTree, files, deletePaths);
+};
+/**
+ * Commits the files onto `parent` and moves the branch to the commit, unless
+ * `head` already has the tree that would produce. Then nothing is pushed, and
+ * the head is returned with `created: false`.
+ */
+const commitUnlessSynced = async ({ repo, head, parent, files, deleteFiles, ...params }) => {
     const tree = await repo.createTree({ parent, files, deleteFiles });
-    if (existingPr !== null) {
-        const head = await repo.getCommit(existingPr.head.sha);
-        const onBase = head.parents.length === 1 && head.parents[0] === existingPr.base.sha;
-        if (head.tree === tree && (!params.force || onBase) && (params.sign === null || head.verified)) {
-            return { commit: head, created: false };
-        }
+    if (head !== null && head.tree === tree) {
+        return { commit: head, created: false };
     }
     return { commit: await repo.commit({ ...params, parent, tree }), created: true };
 };
@@ -85836,7 +85910,8 @@ const commitUnlessSynced = async ({ repo, existingPr, parent, files, deleteFiles
  * Commits the files to the pattern's branch of one repository and opens or
  * updates its pull request. When the branch ends up with no difference from
  * the base, closes the existing pull request, deletes the branch, and returns
- * null.
+ * null. Without a pull request, when the base branch already has the synced
+ * content, returns null without writing anything.
  */
 const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFiles, sign, }) => {
     const id = `patterns.${index} ${name}`;
@@ -85852,23 +85927,6 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
         .findExistingPullRequestByBranch(branch)
         .catch((0,errors/* rethrow */.AL)(`${id} - Find existing pull request error: `));
     core/* debug */.Yz(`existing pull request: ${(0,log/* json */.Pq)(existingPr)}`);
-    // Get parent SHA
-    let parent;
-    if (existingPr !== null) {
-        if (cfg.pull_request.force) {
-            parent = existingPr.base.sha;
-        }
-        else {
-            parent = existingPr.head.sha;
-        }
-        (0,log/* info */.pq)('Existing Pull Request', existingPr.html_url);
-    }
-    else {
-        const b = await repo.createBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Create branch error: `));
-        parent = b.sha;
-    }
-    (0,log/* info */.pq)('Branch SHA', parent);
-    // Commit files
     const renderCommitMessage = renderIn(`${id} - Render commit message error: `);
     const message = renderCommitMessage(cfg.commit.format, {
         prefix: cfg.commit.prefix,
@@ -85879,19 +85937,27 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
         repository: constants/* GH_REPOSITORY */.p$,
         index,
     });
-    const { commit, created } = await commitUnlessSynced({
+    const commitFiles = files.map((file) => ({
+        path: file.to,
+        mode: file.mode,
+        content: file.content,
+    }));
+    const deletePaths = deleteFiles.map((deleteFile) => deleteFile.path);
+    const checkError = (0,errors/* rethrow */.AL)(`${id} - Check synced content error: `);
+    const logTruncated = (synced) => {
+        if (synced === null) {
+            (0,log/* info */.pq)('Synced Content', 'Unknown — the tree is too large to list, so the files are written to compare them.');
+        }
+    };
+    const commitOnto = (parent, head) => commitUnlessSynced({
         repo,
-        existingPr,
+        head,
         parent,
         branch,
         message,
         force: cfg.pull_request.force,
         sign,
-        files: files.map((file) => ({
-            path: file.to,
-            mode: file.mode,
-            content: file.content,
-        })),
+        files: commitFiles,
         deleteFiles: deleteFiles.map((deleteFile) => ({
             path: deleteFile.path,
             mode: deleteFile.type === 'directory' ? '040000' : '100644',
@@ -85902,6 +85968,44 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
         core/* info */.pq('If pushing to .github/workflows, make sure the github token has the "workflow" scope. See: https://github.com/wadackel/files-sync-action?tab=readme-ov-file#authentication');
         return (0,errors/* rethrow */.AL)(`${id} - Commit error: `)(e);
     });
+    // Read whether the content is already there, then commit files unless it is
+    let parent;
+    let commit;
+    let created;
+    if (existingPr !== null) {
+        parent = cfg.pull_request.force ? existingPr.base.sha : existingPr.head.sha;
+        (0,log/* info */.pq)('Existing Pull Request', existingPr.html_url);
+        (0,log/* info */.pq)('Branch SHA', parent);
+        const head = await repo.getCommit(existingPr.head.sha).catch(checkError);
+        const keptHead = canKeepHead({ head, pr: existingPr, force: cfg.pull_request.force, sign }) ? head : null;
+        const synced = keptHead !== null &&
+            (await hasSyncedContent({
+                repo,
+                head: keptHead.tree,
+                base: cfg.pull_request.force ? existingPr.base.sha : null,
+                files: commitFiles,
+                deletePaths,
+            }).catch(checkError));
+        logTruncated(synced);
+        ({ commit, created } = synced === true ? { commit: head, created: false } : await commitOnto(parent, keptHead));
+    }
+    else {
+        const base = await repo.getBaseBranch().catch(checkError);
+        const synced = await hasSyncedContent({ repo, head: base.sha, base: null, files: commitFiles, deletePaths }).catch(checkError);
+        if (synced === true) {
+            (0,log/* info */.pq)('Branch SHA', base.sha);
+            (0,log/* info */.pq)('Commit SHA', base.sha);
+            (0,log/* info */.pq)('Commit', 'Skipped — the base branch already has the synced content.');
+            (0,log/* info */.pq)('Changed Files', '0');
+            (0,log/* info */.pq)('Status', 'Skipping — no changes detected.');
+            return null;
+        }
+        logTruncated(synced);
+        const b = await repo.createBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Create branch error: `));
+        parent = b.sha;
+        (0,log/* info */.pq)('Branch SHA', parent);
+        ({ commit, created } = await commitOnto(parent, null));
+    }
     core/* debug */.Yz(`commit: ${(0,log/* json */.Pq)(commit)}`);
     (0,log/* info */.pq)('Commit SHA', commit.sha);
     if (created) {

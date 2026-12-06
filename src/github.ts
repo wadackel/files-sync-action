@@ -77,6 +77,19 @@ export type GitCommit = Commit & {
   verified: boolean;
 };
 
+export type GitTreeEntry = {
+  path: string;
+  mode: string;
+  type: string;
+  sha: string;
+};
+
+export type GitTree = {
+  entries: GitTreeEntry[];
+  /** Whether GitHub cut the listing short: over 100,000 entries or 7 MB. */
+  truncated: boolean;
+};
+
 export type CommitFileMode = '100644' | '100755' | '040000' | '160000' | '120000';
 
 export type CommitFile = {
@@ -145,10 +158,15 @@ export enum MergeResult {
 export type GitHubRepository = {
   owner: string;
   name: string;
+  /** Reads the head of the branch pull requests are opened against. */
+  getBaseBranch: () => Promise<Branch>;
+  /** Moves the branch to the base branch's head, creating it when it does not exist. */
   createBranch: (name: string) => Promise<Branch>;
   deleteBranch: (name: string) => Promise<void>;
   /** Creates the tree of `parent` with the files written and deleted, and returns its SHA. */
   createTree: (params: GitHubRepositoryCreateTreeParams) => Promise<string>;
+  /** Lists every entry of a tree, or of a commit's tree, recursively. */
+  getTree: (sha: string) => Promise<GitTree>;
   getCommit: (sha: string) => Promise<GitCommit>;
   /** Creates a commit of `tree` on `parent` and moves `branch` to it. */
   commit: (params: GitHubRepositoryCommitParams) => Promise<Commit>;
@@ -307,23 +325,29 @@ const createGitHubRepository = async ({ octokit, name }: CreateGitHubRepositoryP
   };
   //--- MERGE SUPPORT END ---
 
+  const getBaseBranch = async (): Promise<Branch> => {
+    const { data: base } = await octokit.rest.git.getRef({
+      ...defaults,
+      ref: `heads/${targetBranch}`,
+    });
+    return { name: targetBranch, sha: base.object.sha };
+  };
+
   return {
     owner: defaults.owner,
     name: defaults.repo,
 
+    getBaseBranch,
+
     createBranch: async (name) => {
-      // get base branch
-      const { data: base } = await octokit.rest.git.getRef({
-        ...defaults,
-        ref: `heads/${targetBranch}`,
-      });
+      const base = await getBaseBranch();
 
       // update exisiting branch
       const updated = await octokit.rest.git
         .updateRef({
           ...defaults,
           ref: `heads/${name}`,
-          sha: base.object.sha,
+          sha: base.sha,
           force: true,
         })
         .then(
@@ -342,7 +366,7 @@ const createGitHubRepository = async ({ octokit, name }: CreateGitHubRepositoryP
       const { data: ref } = await octokit.rest.git.createRef({
         ...defaults,
         ref: `refs/heads/${name}`,
-        sha: base.object.sha,
+        sha: base.sha,
       });
 
       return {
@@ -425,6 +449,23 @@ const createGitHubRepository = async ({ octokit, name }: CreateGitHubRepositoryP
       });
 
       return newTree.sha;
+    },
+
+    getTree: async (sha) => {
+      const { data: tree } = await octokit.rest.git.getTree({
+        ...defaults,
+        recursive: 'true',
+        tree_sha: sha,
+      });
+
+      return {
+        truncated: tree.truncated,
+        entries: tree.tree.flatMap(({ path, mode, type, sha }) =>
+          path !== undefined && mode !== undefined && type !== undefined && sha !== undefined
+            ? [{ path, mode, type, sha }]
+            : [],
+        ),
+      };
     },
 
     getCommit: async (sha) => {

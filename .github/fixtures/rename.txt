@@ -1,0 +1,1 @@
+Moved by the E2E test to check that a deleted file is reported.

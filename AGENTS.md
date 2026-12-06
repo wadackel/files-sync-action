@@ -193,7 +193,7 @@ Tests use Vitest. The test suite covers:
 - Writes GitHub applied but answered with a 5xx, a dropped connection or a response cut short, through the retries of `createOctokit()` against a fake GitHub API that keeps refs and pull requests, and the failed update of an existing branch (src/github.test.ts)
 - Synchronizing one repository against a fake `GitHubRepository`, or against a fake GitHub REST API where its answers matter (such as the 404 for a listing of the empty tree), dropping repeated repositories, rendering a pattern's templates and failing on a template error before any write, rejecting two targets that share a branch or a branch another target syncs into, pushing only with `pull_request.disabled` (directly onto the base, and keeping a branch an earlier run pushed), failing on a branch that is the base or the default branch, and continuing or retrying after a failure (src/sync.test.ts)
 - Configuration parsing and validation: `repositories` entries and the config file fallback (src/config.test.ts)
-- E2E tests run in GitHub Actions (see .github/workflows/e2e.yaml)
+- E2E tests run in GitHub Actions on pull requests from this repository and on pushes to `main` (.github/workflows/e2e.yaml): they sync to the sandbox repositories and `.github/scripts/e2e-check.sh` checks what arrived on GitHub. Behavior that depends on what the GitHub API returns, which a fake API can get wrong, gets a case there
 
 ## Code Generation
 

@@ -1,7 +1,6 @@
 import path from 'node:path';
 import ejs from 'ejs';
 import mm from 'micromatch';
-import * as T from 'fp-ts/Either';
 import { expect, test } from 'vitest';
 import { loadConfig } from './config.js';
 import { defaultEntryConfig } from './constants.js';
@@ -96,12 +95,8 @@ test.each([
 });
 
 test('the end-to-end fixture config parses into the documented shape', async () => {
-  const config = await loadConfig('.github/files-sync-e2e-config.yaml')();
-  expect(T.isRight(config)).toBe(true);
-  if (!T.isRight(config)) {
-    return;
-  }
-  const pattern = config.right.patterns[0]!;
+  const config = await loadConfig('.github/files-sync-e2e-config.yaml');
+  const pattern = config.patterns[0]!;
   expect(pattern.repositories).toEqual(['wadackel/files-sync-action-sandbox1', 'wadackel/files-sync-action-sandbox2']);
   expect(pattern.files).toContainEqual({ from: '.github/fixtures/shared', to: 'files', exclude: ['*.txt'] });
   expect(pattern.template).toEqual({

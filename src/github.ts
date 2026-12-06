@@ -1,25 +1,31 @@
 import * as core from '@actions/core';
-import * as T from 'fp-ts/Either';
-import * as TE from 'fp-ts/TaskEither';
 import { getOctokit } from '@actions/github';
 import * as openpgp from 'openpgp';
 import type { Inputs } from './inputs.js';
 import type { MergeMode, MergeStrategy } from './config.ts';
 
-const handleErrorReason = (reason: unknown) => new Error(String(reason));
+// Rethrowing the rejection as is would drop its class name (`HttpError: `)
+// from the message the failure log is built from.
+const wrapErrors =
+  <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+  async (...args: A): Promise<R> => {
+    try {
+      return await fn(...args);
+    } catch (reason) {
+      throw new Error(String(reason));
+    }
+  };
 
 const removeAtMark = (input: string) => input.replace(/^@/, '');
 
-const parseRepositoryName = (
-  name: string,
-): T.Either<Error, [owner: string, repo: string, branch: string | undefined]> => {
+const parseRepositoryName = (name: string): [owner: string, repo: string, branch: string | undefined] => {
   const [fullName = '', branch] = name.split('@');
   const [owner, repo] = fullName.split('/');
 
   if (!owner || !repo) {
-    return T.left(new Error(`Repository name must be in the "owner/repo" format. ("${name}" is an invalid format)`));
+    throw new Error(`Repository name must be in the "owner/repo" format. ("${name}" is an invalid format)`);
   }
-  return T.right([owner, repo, branch]);
+  return [owner, repo, branch];
 };
 
 // Builds the author, committer and signature fields of a signed commit.
@@ -139,19 +145,17 @@ export enum MergeResult {
 export type GitHubRepository = {
   owner: string;
   name: string;
-  createBranch: (name: string) => TE.TaskEither<Error, Branch>;
-  deleteBranch: (name: string) => TE.TaskEither<Error, void>;
-  commit: (params: GitHubRepositoryCommitParams) => TE.TaskEither<Error, Commit>;
-  compareCommits: (base: string, head: string) => TE.TaskEither<Error, CommitDiffEntry[]>;
-  findExistingPullRequestByBranch: (branch: string) => TE.TaskEither<Error, PullRequest | null>;
-  closePullRequest: (number: number) => TE.TaskEither<Error, void>;
-  createOrUpdatePullRequest: (
-    params: GitHubRepositoryCreateOrUpdatePullRequestParams,
-  ) => TE.TaskEither<Error, PullRequest>;
-  mergePullRequest: (params: GitHubRepositoryMergePullRequestParams) => TE.TaskEither<Error, MergeResult>;
-  addPullRequestLabels: (number: number, labels: string[]) => TE.TaskEither<Error, void>;
-  addPullRequestReviewers: (number: number, reviewers: string[]) => TE.TaskEither<Error, void>;
-  addPullRequestAssignees: (number: number, assignees: string[]) => TE.TaskEither<Error, void>;
+  createBranch: (name: string) => Promise<Branch>;
+  deleteBranch: (name: string) => Promise<void>;
+  commit: (params: GitHubRepositoryCommitParams) => Promise<Commit>;
+  compareCommits: (base: string, head: string) => Promise<CommitDiffEntry[]>;
+  findExistingPullRequestByBranch: (branch: string) => Promise<PullRequest | null>;
+  closePullRequest: (number: number) => Promise<void>;
+  createOrUpdatePullRequest: (params: GitHubRepositoryCreateOrUpdatePullRequestParams) => Promise<PullRequest>;
+  mergePullRequest: (params: GitHubRepositoryMergePullRequestParams) => Promise<MergeResult>;
+  addPullRequestLabels: (number: number, labels: string[]) => Promise<void>;
+  addPullRequestReviewers: (number: number, reviewers: string[]) => Promise<void>;
+  addPullRequestAssignees: (number: number, assignees: string[]) => Promise<void>;
 };
 
 type CreateGitHubRepositoryParams = {
@@ -183,20 +187,17 @@ type GraphPullRequestMergeInput = {
   pullRequestId: string;
 };
 
-const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams], GitHubRepository>(
-  async ({ octokit, name }) => {
-    const parsed = parseRepositoryName(name);
-    if (T.isLeft(parsed)) {
-      throw parsed.left;
-    }
+const createGitHubRepository = wrapErrors(
+  async ({ octokit, name }: CreateGitHubRepositoryParams): Promise<GitHubRepository> => {
+    const [owner, repoName, baseBranch] = parseRepositoryName(name);
 
     const defaults = {
-      owner: parsed.right[0],
-      repo: parsed.right[1],
+      owner,
+      repo: repoName,
     };
 
     const { data: repo } = await octokit.rest.repos.get(defaults);
-    const targetBranch = parsed.right[2] ?? repo.default_branch;
+    const targetBranch = baseBranch ?? repo.default_branch;
 
     //--- MERGE SUPPORT START ---
     const getGraphPullRequest = async (number: number): Promise<GraphPullRequest> => {
@@ -307,7 +308,7 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
       owner: defaults.owner,
       name: defaults.repo,
 
-      createBranch: TE.tryCatchK(async (name) => {
+      createBranch: wrapErrors(async (name) => {
         // get base branch
         const { data: base } = await octokit.rest.git.getRef({
           ...defaults,
@@ -315,20 +316,22 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
         });
 
         // update exisiting branch
-        const updated = await TE.tryCatch(async () => {
-          const { data } = await octokit.rest.git.updateRef({
+        const updated = await octokit.rest.git
+          .updateRef({
             ...defaults,
             ref: `heads/${name}`,
             sha: base.object.sha,
             force: true,
-          });
-          return data;
-        }, handleErrorReason)();
+          })
+          .then(
+            ({ data }) => data,
+            () => null,
+          );
 
-        if (T.isRight(updated)) {
+        if (updated !== null) {
           return {
             name,
-            sha: updated.right.object.sha,
+            sha: updated.object.sha,
           };
         }
 
@@ -343,16 +346,16 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
           name,
           sha: ref.object.sha,
         };
-      }, handleErrorReason),
+      }),
 
-      deleteBranch: TE.tryCatchK(async (name) => {
+      deleteBranch: wrapErrors(async (name) => {
         await octokit.rest.git.deleteRef({
           ...defaults,
           ref: `heads/${name}`,
         });
-      }, handleErrorReason),
+      }),
 
-      commit: TE.tryCatchK(async ({ parent, branch, files, deleteFiles, message, force, sign }) => {
+      commit: wrapErrors(async ({ parent, branch, files, deleteFiles, message, force, sign }) => {
         // create tree
         const { data: tree } = await octokit.rest.git.createTree({
           ...defaults,
@@ -443,9 +446,9 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
         });
 
         return commit;
-      }, handleErrorReason),
+      }),
 
-      compareCommits: TE.tryCatchK(async (base, head) => {
+      compareCommits: wrapErrors(async (base, head) => {
         const { data: diff } = await octokit.rest.repos.compareCommits({
           ...defaults,
           base,
@@ -453,9 +456,9 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
         });
 
         return diff.files!;
-      }, handleErrorReason),
+      }),
 
-      findExistingPullRequestByBranch: TE.tryCatchK(async (branch) => {
+      findExistingPullRequestByBranch: wrapErrors(async (branch) => {
         const { data: prs } = await octokit.rest.pulls.list({
           ...defaults,
           state: 'open',
@@ -463,17 +466,17 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
         });
 
         return prs[0] ?? null;
-      }, handleErrorReason),
+      }),
 
-      closePullRequest: TE.tryCatchK(async (number) => {
+      closePullRequest: wrapErrors(async (number) => {
         await octokit.rest.pulls.update({
           ...defaults,
           pull_number: number,
           state: 'closed',
         });
-      }, handleErrorReason),
+      }),
 
-      createOrUpdatePullRequest: TE.tryCatchK(async ({ title, body, number, branch }) => {
+      createOrUpdatePullRequest: wrapErrors(async ({ title, body, number, branch }) => {
         if (number !== null && number !== undefined) {
           const { data } = await octokit.rest.pulls.update({
             ...defaults,
@@ -493,9 +496,9 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
           });
           return data;
         }
-      }, handleErrorReason),
+      }),
 
-      mergePullRequest: TE.tryCatchK(async ({ number, mode, strategy, commitHeadline, commitBody }) => {
+      mergePullRequest: wrapErrors(async ({ number, mode, strategy, commitHeadline, commitBody }) => {
         // Get GraphQl version of PR, as REST version isn't as complete
         const gpr = await getGraphPullRequest(number);
 
@@ -528,17 +531,17 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
           await mergeGraphPullRequest(mergeInputs);
           return MergeResult.Merged;
         }
-      }, handleErrorReason),
+      }),
 
-      addPullRequestLabels: TE.tryCatchK(async (number, labels) => {
+      addPullRequestLabels: wrapErrors(async (number, labels) => {
         await octokit.rest.issues.addLabels({
           ...defaults,
           issue_number: number,
           labels,
         });
-      }, handleErrorReason),
+      }),
 
-      addPullRequestReviewers: TE.tryCatchK(async (number, original) => {
+      addPullRequestReviewers: wrapErrors(async (number, original) => {
         const [reviewers, team_reviewers] = original.reduce<[string[], string[]]>(
           (acc, cur) => {
             const match = cur.match(/^team:(.+)$/);
@@ -558,22 +561,21 @@ const createGitHubRepository = TE.tryCatchK<Error, [CreateGitHubRepositoryParams
           reviewers,
           team_reviewers,
         });
-      }, handleErrorReason),
+      }),
 
-      addPullRequestAssignees: TE.tryCatchK(async (number, assignees) => {
+      addPullRequestAssignees: wrapErrors(async (number, assignees) => {
         await octokit.rest.issues.addAssignees({
           ...defaults,
           issue_number: number,
           assignees: assignees.map((a) => removeAtMark(a)),
         });
-      }, handleErrorReason),
+      }),
     };
   },
-  handleErrorReason,
 );
 
 export type GitHub = {
-  initializeRepository: (name: string) => TE.TaskEither<Error, GitHubRepository>;
+  initializeRepository: (name: string) => Promise<GitHubRepository>;
 };
 
 export const createGitHub = (inputs: Inputs): GitHub => {
@@ -582,15 +584,8 @@ export const createGitHub = (inputs: Inputs): GitHub => {
   });
 
   return {
-    initializeRepository: TE.tryCatchK(async (name) => {
-      const repo = await createGitHubRepository({
-        octokit,
-        name,
-      })();
-      if (T.isLeft(repo)) {
-        throw repo.left;
-      }
-      return repo.right;
-    }, handleErrorReason),
+    // Returning createGitHubRepository directly would drop the second wrap,
+    // which is what makes initialization failures read `Error: HttpError: ...`.
+    initializeRepository: wrapErrors(async (name) => createGitHubRepository({ octokit, name })),
   };
 };

@@ -1,6 +1,5 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import * as TE from 'fp-ts/TaskEither';
 import * as YAML from 'yaml';
 import { ZodError, z } from 'zod';
 import { fromZodError } from 'zod-validation-error';
@@ -96,8 +95,8 @@ export const configSchema = z.object({
 export type Config = z.infer<typeof configSchema>;
 
 // Loader
-export const loadConfig = TE.tryCatchK(
-  async (filepath: string) => {
+export const loadConfig = async (filepath: string): Promise<Config> => {
+  try {
     const raw = await (async () => {
       try {
         return await fs.readFile(filepath, 'utf8');
@@ -120,18 +119,16 @@ export const loadConfig = TE.tryCatchK(
     })();
     const yaml = YAML.parse(raw) as unknown;
     return configSchema.parse(yaml);
-  },
-  (reason) => {
+  } catch (reason) {
     if (reason instanceof ZodError) {
-      return new Error(
+      throw new Error(
         fromZodError(reason, {
           includePath: true,
           prefixSeparator: '\n',
           issueSeparator: '\n',
         }).message,
       );
-    } else {
-      return new Error(String(reason));
     }
-  },
-);
+    throw new Error(String(reason));
+  }
+};

@@ -37,7 +37,13 @@ const createRepo = (overrides: Partial<GitHubRepository> = {}): GitHubRepository
   deleteBranch: vi.fn(async () => {}),
   createTree: vi.fn(async () => 'new-tree'),
   // The head of the existing pull request, from a run whose content differed.
-  getCommit: vi.fn(async (sha: string) => ({ sha, message: 'previous sync', tree: 'old-tree', parents: ['base-sha'] })),
+  getCommit: vi.fn(async (sha: string) => ({
+    sha,
+    message: 'previous sync',
+    tree: 'old-tree',
+    parents: ['base-sha'],
+    verified: false,
+  })),
   commit: vi.fn<GitHubRepository['commit']>(async ({ message }) => ({ sha: 'commit-sha', message })),
   compareCommits: vi.fn(async () => [
     { status: 'added', filename: 'a.txt' },
@@ -177,7 +183,13 @@ test.each([
   async ({ force, parents }) => {
     const repo = createRepo({
       findExistingPullRequestByBranch: vi.fn(async () => existingPr),
-      getCommit: vi.fn(async (sha: string) => ({ sha, message: 'previous sync', tree: 'new-tree', parents })),
+      getCommit: vi.fn(async (sha: string) => ({
+        sha,
+        message: 'previous sync',
+        tree: 'new-tree',
+        parents,
+        verified: false,
+      })),
     });
 
     const result = await syncRepository(
@@ -220,7 +232,13 @@ test.each([
 ])('with force: true, overwrites the branch when $name, even with the same tree', async ({ parents }) => {
   const repo = createRepo({
     findExistingPullRequestByBranch: vi.fn(async () => existingPr),
-    getCommit: vi.fn(async (sha: string) => ({ sha, message: 'previous sync', tree: 'new-tree', parents })),
+    getCommit: vi.fn(async (sha: string) => ({
+      sha,
+      message: 'previous sync',
+      tree: 'new-tree',
+      parents,
+      verified: false,
+    })),
   });
 
   await syncRepository(params(repo, { pull_request: { force: true } }));
@@ -231,6 +249,34 @@ test.each([
   expect(repo.compareCommits).toHaveBeenCalledWith('base-sha', 'commit-sha');
 });
 
+test.each([
+  { verified: false, pushes: true },
+  { verified: true, pushes: false },
+])(
+  'with signing, pushes a signed commit unless the head is verified (verified: $verified)',
+  async ({ verified, pushes }) => {
+    const sign = { username: 'bot', email: 'bot@example.com', privateKey: 'key', passphrase: '' };
+    const repo = createRepo({
+      findExistingPullRequestByBranch: vi.fn(async () => existingPr),
+      getCommit: vi.fn(async (sha: string) => ({
+        sha,
+        message: 'previous sync',
+        tree: 'new-tree',
+        parents: ['base-sha'],
+        verified,
+      })),
+    });
+
+    await syncRepository({ ...params(repo), sign });
+
+    if (pushes) {
+      expect(repo.commit).toHaveBeenCalledWith(expect.objectContaining({ parent: 'base-sha', tree: 'new-tree', sign }));
+    } else {
+      expect(repo.commit).not.toHaveBeenCalled();
+    }
+  },
+);
+
 test('closes the existing pull request without pushing when its head already has the synced content and no diff', async () => {
   const repo = createRepo({
     findExistingPullRequestByBranch: vi.fn(async () => existingPr),
@@ -239,6 +285,7 @@ test('closes the existing pull request without pushing when its head already has
       message: 'previous sync',
       tree: 'new-tree',
       parents: ['base-sha'],
+      verified: false,
     })),
     compareCommits: vi.fn(async () => []),
   });

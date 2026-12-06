@@ -98,6 +98,8 @@ type CommitUnlessSyncedParams = GitHubRepositoryCreateTreeParams &
  * the existing pull request's head is already what that would produce: with
  * `force`, a commit of the same tree on the base; without it, the same tree.
  * Then nothing is pushed, and the head is returned with `created: false`.
+ * With `sign`, the head must also be verified, as every commit the action
+ * creates is.
  */
 const commitUnlessSynced = async ({
   repo,
@@ -112,7 +114,7 @@ const commitUnlessSynced = async ({
   if (existingPr !== null) {
     const head = await repo.getCommit(existingPr.head.sha);
     const onBase = head.parents.length === 1 && head.parents[0] === existingPr.base.sha;
-    if (head.tree === tree && (!params.force || onBase)) {
+    if (head.tree === tree && (!params.force || onBase) && (params.sign === null || head.verified)) {
       return { commit: head, created: false };
     }
   }

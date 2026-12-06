@@ -73,6 +73,8 @@ export type Commit = {
 export type GitCommit = Commit & {
   tree: string;
   parents: string[];
+  /** Whether GitHub verified the commit's signature. */
+  verified: boolean;
 };
 
 export type CommitFileMode = '100644' | '100755' | '040000' | '160000' | '120000';
@@ -436,6 +438,7 @@ const createGitHubRepository = async ({ octokit, name }: CreateGitHubRepositoryP
         message: commit.message,
         tree: commit.tree.sha,
         parents: commit.parents.map((p) => p.sha),
+        verified: commit.verification?.verified === true,
       };
     },
 

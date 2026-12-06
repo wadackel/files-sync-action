@@ -36,7 +36,7 @@ const run = async (): Promise<number> => {
   try {
     config = await loadConfig(inputs.config_file);
   } catch (e) {
-    logFailure(new ContextError(`Load config error: ${inputs.config_file}#`, e), core.setFailed);
+    logFailure(new ContextError(`Load config error: ${inputs.config_file}: `, e), core.setFailed);
     return 1;
   }
   core.debug(`config: ${json(config)}`);

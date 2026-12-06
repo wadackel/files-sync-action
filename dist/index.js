@@ -33255,7 +33255,9 @@ module.exports = {
 
 // EXPORTS
 __nccwpck_require__.d(__webpack_exports__, {
-  Z9: () => (/* binding */ loadConfig)
+  hK: () => (/* binding */ REPOSITORY_NAME_FORMAT),
+  Z9: () => (/* binding */ loadConfig),
+  $M: () => (/* binding */ parseRepositoryName)
 });
 
 // UNUSED EXPORTS: MergeMode, MergeStrategy, branchConfigSchema, commitConfigSchema, configSchema, deleteFileConfigSchema, fileConfigSchema, mergeConfigSchema, patternConfigSchema, pullRequestConfigSchema, settingsConfigSchema, templateConfigSchema
@@ -46565,10 +46567,27 @@ const deleteFileConfigSchema = object({
     type: schemas_enum(['file', 'directory']),
 });
 const templateConfigSchema = record(schemas_string(), any());
+const REPOSITORY_NAME_FORMAT = '"owner/repo" or "owner/repo@branch"';
+/**
+ * Splits `owner/repo` or `owner/repo@branch` (the branch may contain `/`).
+ * Returns undefined for any other shape, such as extra path segments, a
+ * second `@` or an empty part.
+ */
+const parseRepositoryName = (name) => {
+    const [fullName = '', branch, ...restOfName] = name.split('@');
+    const [owner, repo, ...extraSegments] = fullName.split('/');
+    if (!owner || !repo || extraSegments.length > 0 || restOfName.length > 0 || branch === '') {
+        return undefined;
+    }
+    return { owner, repo, branch };
+};
+const repositoryNameSchema = schemas_string().refine((name) => parseRepositoryName(name) !== undefined, {
+    error: (issue) => `must be in the ${REPOSITORY_NAME_FORMAT} format, not "${String(issue.input)}"`,
+});
 const patternConfigSchema = object({
     files: array(union([filePathSchema, fileConfigSchema])),
     delete_files: array(union([schemas_string(), deleteFileConfigSchema])).optional(),
-    repositories: array(schemas_string()),
+    repositories: array(repositoryNameSchema),
     commit: commitConfigSchema.optional(),
     branch: branchConfigSchema.optional(),
     pull_request: pullRequestConfigSchema.optional(),
@@ -46579,28 +46598,37 @@ const configSchema = object({
     patterns: array(patternConfigSchema),
 });
 // Loader
-const loadConfig = async (filepath) => {
-    const raw = await (async () => {
+const isNotFound = (e) => e instanceof Error && e.code === 'ENOENT';
+/** The same path with the other YAML extension, or undefined when it has neither. */
+const alternativePath = (filepath) => {
+    const parts = external_node_path_.parse(filepath);
+    const ext = { '.yml': '.yaml', '.yaml': '.yml' }[parts.ext];
+    return ext === undefined ? undefined : external_node_path_.join(parts.dir, parts.name + ext);
+};
+// Only a missing file falls back to the other extension: any other error is
+// about the configured file, and the fallback's ENOENT would hide it.
+const readConfigFile = async (filepath) => {
+    try {
+        return await promises_.readFile(filepath, 'utf8');
+    }
+    catch (e) {
+        const alternative = alternativePath(filepath);
+        if (!isNotFound(e) || alternative === undefined) {
+            throw e;
+        }
         try {
-            return await promises_.readFile(filepath, 'utf8');
+            return await promises_.readFile(alternative, 'utf8');
         }
-        catch (e) {
-            // Try loading alternative extensions.
-            const parts = external_node_path_.parse(filepath);
-            let ext = '';
-            switch (parts.ext) {
-                case '.yml':
-                    ext = '.yaml';
-                    break;
-                case '.yaml':
-                    ext = '.yml';
-                    break;
-                default:
-                    throw e;
+        catch (e2) {
+            if (isNotFound(e2)) {
+                throw new Error(`file not found (also tried ${alternative})`);
             }
-            return await promises_.readFile(external_node_path_.join(parts.dir, parts.name + ext), 'utf8');
+            throw e2;
         }
-    })();
+    }
+};
+const loadConfig = async (filepath) => {
+    const raw = await readConfigFile(filepath);
     const yaml = dist/* parse */.qg(raw);
     const result = configSchema.safeParse(yaml);
     if (!result.success) {
@@ -46809,6 +46837,8 @@ __nccwpck_require__.d(__webpack_exports__, {
 var core = __nccwpck_require__(6352);
 // EXTERNAL MODULE: ./src/errors.ts
 var errors = __nccwpck_require__(1967);
+// EXTERNAL MODULE: ./src/config.ts + 70 modules
+var config = __nccwpck_require__(1968);
 // EXTERNAL MODULE: external "fs"
 var external_fs_ = __nccwpck_require__(9896);
 // EXTERNAL MODULE: external "os"
@@ -51879,15 +51909,8 @@ var signing = __nccwpck_require__(1691);
 
 
 
+
 const removeAtMark = (input) => input.replace(/^@/, '');
-const parseRepositoryName = (name) => {
-    const [fullName = '', branch] = name.split('@');
-    const [owner, repo] = fullName.split('/');
-    if (!owner || !repo) {
-        throw new Error(`Repository name must be in the "owner/repo" format. ("${name}" is an invalid format)`);
-    }
-    return [owner, repo, branch];
-};
 var MergeResult;
 (function (MergeResult) {
     MergeResult["Unmergeable"] = "The pull request cannot currently be merged.";
@@ -51898,7 +51921,11 @@ var MergeResult;
 /** The SHA of Git's empty tree, the tree of a commit that has no files. */
 const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const createGitHubRepository = async ({ octokit, name, }) => {
-    const [owner, repoName, baseBranch] = parseRepositoryName(name);
+    const parsed = (0,config/* parseRepositoryName */.$M)(name);
+    if (parsed === undefined) {
+        throw new Error(`Repository name must be in the ${config/* REPOSITORY_NAME_FORMAT */.hK} format. ("${name}" is an invalid format)`);
+    }
+    const { owner, repo: repoName, branch: baseBranch } = parsed;
     const defaults = {
         owner,
         repo: repoName,
@@ -52393,7 +52420,7 @@ const run = async () => {
         config = await (0,_config_js__WEBPACK_IMPORTED_MODULE_1__/* .loadConfig */ .Z9)(inputs.config_file);
     }
     catch (e) {
-        (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(new _errors_js__WEBPACK_IMPORTED_MODULE_3__/* .ContextError */ .af(`Load config error: ${inputs.config_file}#`, e), _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
+        (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(new _errors_js__WEBPACK_IMPORTED_MODULE_3__/* .ContextError */ .af(`Load config error: ${inputs.config_file}: `, e), _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
         return 1;
     }
     _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .json */ .Pq)(config)}`);

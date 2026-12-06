@@ -86,8 +86,9 @@ describe('formatError', () => {
   test('a config validation error keeps its ZodError cause on one line', () => {
     const result = configSchema.safeParse({ patterns: [{ files: 'x' }] });
     if (result.success) throw new Error('expected a validation failure');
-    const e = new ContextError('Load config error: config.yaml#', fromZodError(result.error));
+    const e = new ContextError('Load config error: config.yaml: ', fromZodError(result.error));
 
+    expect(formatError(e).summary).toMatch(/^Load config error: config\.yaml: Validation error/);
     expect(formatError(e).causes).toEqual(['ZodError: 2 issues']);
   });
 

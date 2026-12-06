@@ -123,7 +123,7 @@ test('symbolic links that are not cycles are followed, dot entries and dangling 
   await fs.symlink('missing.txt', path.join(cwd, 'dir/dangling.txt'));
   const files = await resolve(['dir']);
   expect(files.map((f) => f.to).sort()).toEqual(['dir/a.txt', 'dir/alias.txt', 'dir/l1/s.txt', 'dir/l2/s.txt']);
-  expect(files.find((f) => f.to === 'dir/l2/s.txt')?.content).toBe('s');
+  expect(files.find((f) => f.to === 'dir/l2/s.txt')?.content.toString()).toBe('s');
 });
 
 test.each([
@@ -159,7 +159,32 @@ test('templates are rendered and the executable bit sets the mode', async () => 
   await write({ 'a.sh': 'echo <%- name %>' });
   await fs.chmod(path.join(cwd, 'a.sh'), 0o755);
   const files = await resolveFiles({ cwd, index: 0, files: ['a.sh'], template: { name: 'x' }, warn: vi.fn() });
-  expect(files).toEqual([{ from: 'a.sh', to: 'a.sh', mode: '100755', content: 'echo x' }]);
+  expect(files).toEqual([{ from: 'a.sh', to: 'a.sh', mode: '100755', content: Buffer.from('echo x') }]);
+});
+
+test('a file that is not valid UTF-8 keeps its bytes and is not rendered', async () => {
+  const bytes = Buffer.concat([Buffer.from('89504e47fffe00', 'hex'), Buffer.from('<%= name %>')]);
+  await fs.mkdir(path.join(cwd, 'assets'));
+  await fs.writeFile(path.join(cwd, 'assets/logo.png'), bytes);
+  await fs.writeFile(path.join(cwd, 'assets/a.txt'), 'café <%= name %>');
+
+  for (const template of [undefined, { name: 'x' }]) {
+    const files = await resolveFiles({ cwd, index: 0, files: ['assets'], template, warn: vi.fn() });
+    expect(files.find((f) => f.to === 'assets/logo.png')?.content).toEqual(bytes);
+    expect(files.find((f) => f.to === 'assets/a.txt')?.content.toString()).toBe(
+      template === undefined ? 'café <%= name %>' : 'café x',
+    );
+  }
+});
+
+test('a template error names the file inside a directory', async () => {
+  await write({ 'tpl/f1.txt': '<%= name %>', 'tpl/f2.txt': 'broken <%= x.y.z %>', 'tpl/f3.txt': '<%= name %>' });
+  const e = await resolveFiles({ cwd, index: 0, files: ['tpl'], template: { name: 'x' }, warn: vi.fn() }).catch(
+    (e: unknown) => e,
+  );
+  expect(String(e)).toMatch(
+    /^patterns\.0\.files\.0 - File resolve error: Render template "tpl\/f2\.txt" error: ReferenceError: .*x is not defined/s,
+  );
 });
 
 test.each([

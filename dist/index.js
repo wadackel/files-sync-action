@@ -46833,6 +46833,8 @@ __nccwpck_require__.d(__webpack_exports__, {
 
 // UNUSED EXPORTS: createGitHubRepository
 
+// EXTERNAL MODULE: external "node:buffer"
+var external_node_buffer_ = __nccwpck_require__(4573);
 // EXTERNAL MODULE: ./node_modules/.pnpm/@actions+core@3.0.1/node_modules/@actions/core/lib/core.js + 17 modules
 var core = __nccwpck_require__(6352);
 // EXTERNAL MODULE: ./src/errors.ts
@@ -51910,6 +51912,7 @@ var signing = __nccwpck_require__(1691);
 
 
 
+
 const removeAtMark = (input) => input.replace(/^@/, '');
 var MergeResult;
 (function (MergeResult) {
@@ -52105,14 +52108,29 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
             });
         },
         createTree: async ({ parent, files, deleteFiles }) => {
+            // A tree entry's `content` is a UTF-8 string, in which bytes that are not
+            // valid UTF-8 would become U+FFFD, so such a file, and one with a NUL byte
+            // that GitHub is not known to keep, is written as a blob from base64 first.
+            // The blobs are created one at a time, as GitHub asks of requests that
+            // create content, to keep clear of secondary rate limits.
+            const entries = [];
+            for (const file of files) {
+                if ((0,external_node_buffer_.isUtf8)(file.content) && !file.content.includes(0)) {
+                    entries.push({ mode: file.mode, path: file.path, content: file.content.toString('utf8') });
+                }
+                else {
+                    const { data: blob } = await octokit.rest.git.createBlob({
+                        ...defaults,
+                        content: file.content.toString('base64'),
+                        encoding: 'base64',
+                    });
+                    entries.push({ mode: file.mode, path: file.path, sha: blob.sha });
+                }
+            }
             const { data: tree } = await octokit.rest.git.createTree({
                 ...defaults,
                 base_tree: parent,
-                tree: files.map((file) => ({
-                    mode: file.mode,
-                    path: file.path,
-                    content: file.content,
-                })),
+                tree: entries,
             });
             let filesToDelete = [];
             if (deleteFiles.length > 0) {
@@ -52579,15 +52597,18 @@ __webpack_async_result__();
 /* harmony export */ __nccwpck_require__.d(__webpack_exports__, {
 /* harmony export */   s: () => (/* binding */ resolveFiles)
 /* harmony export */ });
-/* harmony import */ var node_fs_promises__WEBPACK_IMPORTED_MODULE_0__ = __nccwpck_require__(1455);
-/* harmony import */ var node_fs_promises__WEBPACK_IMPORTED_MODULE_0___default = /*#__PURE__*/__nccwpck_require__.n(node_fs_promises__WEBPACK_IMPORTED_MODULE_0__);
-/* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_1__ = __nccwpck_require__(6760);
-/* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_1___default = /*#__PURE__*/__nccwpck_require__.n(node_path__WEBPACK_IMPORTED_MODULE_1__);
-/* harmony import */ var ejs__WEBPACK_IMPORTED_MODULE_2__ = __nccwpck_require__(3832);
-/* harmony import */ var micromatch__WEBPACK_IMPORTED_MODULE_3__ = __nccwpck_require__(7843);
-/* harmony import */ var micromatch__WEBPACK_IMPORTED_MODULE_3___default = /*#__PURE__*/__nccwpck_require__.n(micromatch__WEBPACK_IMPORTED_MODULE_3__);
-/* harmony import */ var _constants_js__WEBPACK_IMPORTED_MODULE_4__ = __nccwpck_require__(1787);
-/* harmony import */ var _errors_js__WEBPACK_IMPORTED_MODULE_5__ = __nccwpck_require__(1967);
+/* harmony import */ var node_buffer__WEBPACK_IMPORTED_MODULE_0__ = __nccwpck_require__(4573);
+/* harmony import */ var node_buffer__WEBPACK_IMPORTED_MODULE_0___default = /*#__PURE__*/__nccwpck_require__.n(node_buffer__WEBPACK_IMPORTED_MODULE_0__);
+/* harmony import */ var node_fs_promises__WEBPACK_IMPORTED_MODULE_1__ = __nccwpck_require__(1455);
+/* harmony import */ var node_fs_promises__WEBPACK_IMPORTED_MODULE_1___default = /*#__PURE__*/__nccwpck_require__.n(node_fs_promises__WEBPACK_IMPORTED_MODULE_1__);
+/* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_2__ = __nccwpck_require__(6760);
+/* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_2___default = /*#__PURE__*/__nccwpck_require__.n(node_path__WEBPACK_IMPORTED_MODULE_2__);
+/* harmony import */ var ejs__WEBPACK_IMPORTED_MODULE_3__ = __nccwpck_require__(3832);
+/* harmony import */ var micromatch__WEBPACK_IMPORTED_MODULE_4__ = __nccwpck_require__(7843);
+/* harmony import */ var micromatch__WEBPACK_IMPORTED_MODULE_4___default = /*#__PURE__*/__nccwpck_require__.n(micromatch__WEBPACK_IMPORTED_MODULE_4__);
+/* harmony import */ var _constants_js__WEBPACK_IMPORTED_MODULE_5__ = __nccwpck_require__(1787);
+/* harmony import */ var _errors_js__WEBPACK_IMPORTED_MODULE_6__ = __nccwpck_require__(1967);
+
 
 
 
@@ -52601,7 +52622,7 @@ __webpack_async_result__();
 const invalidTargetReason = (to) => {
     if (to === '.')
         return 'it is empty';
-    if (node_path__WEBPACK_IMPORTED_MODULE_1__.posix.isAbsolute(to))
+    if (node_path__WEBPACK_IMPORTED_MODULE_2__.posix.isAbsolute(to))
         return 'it is absolute';
     if (to.endsWith('/'))
         return 'it ends with "/"';
@@ -52610,8 +52631,8 @@ const invalidTargetReason = (to) => {
     return null;
 };
 const contains = (dir, p) => {
-    const rel = node_path__WEBPACK_IMPORTED_MODULE_1__.relative(dir, p);
-    return rel === '' || (rel.split(node_path__WEBPACK_IMPORTED_MODULE_1__.sep)[0] !== '..' && !node_path__WEBPACK_IMPORTED_MODULE_1__.isAbsolute(rel));
+    const rel = node_path__WEBPACK_IMPORTED_MODULE_2__.relative(dir, p);
+    return rel === '' || (rel.split(node_path__WEBPACK_IMPORTED_MODULE_2__.sep)[0] !== '..' && !node_path__WEBPACK_IMPORTED_MODULE_2__.isAbsolute(rel));
 };
 const isMissingTarget = (e) => {
     const code = e?.code;
@@ -52626,20 +52647,20 @@ const isMissingTarget = (e) => {
  */
 const listFiles = async (root, cwd) => {
     const files = [];
-    const display = (p) => node_path__WEBPACK_IMPORTED_MODULE_1__.relative(cwd, p) || '.';
+    const display = (p) => node_path__WEBPACK_IMPORTED_MODULE_2__.relative(cwd, p) || '.';
     const visit = async (rel, ancestors) => {
-        const dir = node_path__WEBPACK_IMPORTED_MODULE_1__.join(root, rel);
+        const dir = node_path__WEBPACK_IMPORTED_MODULE_2__.join(root, rel);
         const real = ancestors[ancestors.length - 1];
         // Sorted, so that the files and the link named in a cycle error do not
         // depend on the order the file system lists a directory in.
-        const entries = (await node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.readdir(dir, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name));
+        const entries = (await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.readdir(dir, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name));
         for (const entry of entries) {
             if (entry.name.startsWith('.'))
                 continue;
             const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`;
-            const child = node_path__WEBPACK_IMPORTED_MODULE_1__.join(root, childRel);
+            const child = node_path__WEBPACK_IMPORTED_MODULE_2__.join(root, childRel);
             if (entry.isSymbolicLink()) {
-                const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.stat(child).catch((e) => {
+                const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.stat(child).catch((e) => {
                     if (isMissingTarget(e))
                         return null;
                     throw e;
@@ -52650,7 +52671,7 @@ const listFiles = async (root, cwd) => {
                     files.push(childRel);
                 }
                 else if (stat.isDirectory()) {
-                    const target = await node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.realpath(child);
+                    const target = await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.realpath(child);
                     // A link to a directory above `root` is not in `ancestors` yet, but it
                     // contains the link all the same.
                     if (ancestors.includes(target) || contains(target, real)) {
@@ -52663,29 +52684,42 @@ const listFiles = async (root, cwd) => {
                 files.push(childRel);
             }
             else if (entry.isDirectory()) {
-                await visit(childRel, [...ancestors, node_path__WEBPACK_IMPORTED_MODULE_1__.join(real, entry.name)]);
+                await visit(childRel, [...ancestors, node_path__WEBPACK_IMPORTED_MODULE_2__.join(real, entry.name)]);
             }
         }
     };
-    await visit('', [await node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.realpath(root)]);
+    await visit('', [await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.realpath(root)]);
     return files;
+};
+/**
+ * Renders one file. The error names the file: an entry that is a directory
+ * names only the directory, and EJS, given no `filename`, prints `ejs` for it.
+ * `filename` is not passed because it would also change how `include` resolves.
+ */
+const render = (text, template, from) => {
+    try {
+        return Buffer.from(ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(text, template), 'utf8');
+    }
+    catch (e) {
+        throw new _errors_js__WEBPACK_IMPORTED_MODULE_6__/* .ContextError */ .af(`Render template "${from}" error: `, e);
+    }
 };
 const resolveEntry = async (f, { cwd, template, warn, id }) => {
     const file = typeof f === 'string'
-        ? { from: f, to: f, exclude: _constants_js__WEBPACK_IMPORTED_MODULE_4__/* .defaultFile */ .kL.exclude }
-        : { ...f, exclude: f.exclude ?? _constants_js__WEBPACK_IMPORTED_MODULE_4__/* .defaultFile */ .kL.exclude };
-    const from = node_path__WEBPACK_IMPORTED_MODULE_1__.normalize(file.from);
-    const to = node_path__WEBPACK_IMPORTED_MODULE_1__.posix.normalize(file.to);
-    const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.stat(node_path__WEBPACK_IMPORTED_MODULE_1__.resolve(cwd, from));
+        ? { from: f, to: f, exclude: _constants_js__WEBPACK_IMPORTED_MODULE_5__/* .defaultFile */ .kL.exclude }
+        : { ...f, exclude: f.exclude ?? _constants_js__WEBPACK_IMPORTED_MODULE_5__/* .defaultFile */ .kL.exclude };
+    const from = node_path__WEBPACK_IMPORTED_MODULE_2__.normalize(file.from);
+    const to = node_path__WEBPACK_IMPORTED_MODULE_2__.posix.normalize(file.to);
+    const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.stat(node_path__WEBPACK_IMPORTED_MODULE_2__.resolve(cwd, from));
     let paths;
     if (stat.isDirectory()) {
-        const list = await listFiles(node_path__WEBPACK_IMPORTED_MODULE_1__.resolve(cwd, from), cwd);
+        const list = await listFiles(node_path__WEBPACK_IMPORTED_MODULE_2__.resolve(cwd, from), cwd);
         // Matching against the path relative to `from` keeps glob syntax in the
         // directory name, such as `(app)` or a leading `!`, out of the pattern.
         // `nonegate` keeps a pattern's own leading `!` literal, as it was when the
         // pattern was joined onto `from`, instead of excluding everything else.
-        const kept = list.filter((p) => file.exclude.every((e) => !micromatch__WEBPACK_IMPORTED_MODULE_3___default().isMatch(p, e, { nonegate: true })));
-        paths = kept.map((p) => [node_path__WEBPACK_IMPORTED_MODULE_1__.join(from, p), node_path__WEBPACK_IMPORTED_MODULE_1__.posix.join(to, p)]);
+        const kept = list.filter((p) => file.exclude.every((e) => !micromatch__WEBPACK_IMPORTED_MODULE_4___default().isMatch(p, e, { nonegate: true })));
+        paths = kept.map((p) => [node_path__WEBPACK_IMPORTED_MODULE_2__.join(from, p), node_path__WEBPACK_IMPORTED_MODULE_2__.posix.join(to, p)]);
     }
     else {
         paths = [[from, to]];
@@ -52702,11 +52736,13 @@ const resolveEntry = async (f, { cwd, template, warn, id }) => {
         }
     }
     return await Promise.all(paths.map(async ([from, to]) => {
-        const fpath = node_path__WEBPACK_IMPORTED_MODULE_1__.resolve(cwd, from);
-        const raw = await node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.readFile(fpath, 'utf8');
-        const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.stat(fpath);
-        const mode = (stat.mode & node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.constants.S_IXUSR) !== 0 ? '100755' : '100644';
-        const content = template !== undefined ? ejs__WEBPACK_IMPORTED_MODULE_2__/* ["default"] */ .A.render(raw, template) : raw;
+        const fpath = node_path__WEBPACK_IMPORTED_MODULE_2__.resolve(cwd, from);
+        const raw = await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.readFile(fpath);
+        const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.stat(fpath);
+        const mode = (stat.mode & node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.constants.S_IXUSR) !== 0 ? '100755' : '100644';
+        // Decoding bytes that are not valid UTF-8 would replace them with U+FFFD,
+        // so such a file, an image for one, is synced as it is, without rendering.
+        const content = template !== undefined && (0,node_buffer__WEBPACK_IMPORTED_MODULE_0__.isUtf8)(raw) ? render(raw.toString('utf8'), template, from) : raw;
         return { from, to, mode, content };
     }));
 };
@@ -52724,7 +52760,7 @@ const resolveFiles = async ({ cwd, index, files, template, warn }) => {
             return await resolveEntry(f, { cwd, template, warn, id });
         }
         catch (reason) {
-            throw new _errors_js__WEBPACK_IMPORTED_MODULE_5__/* .ContextError */ .af(`${id} - File resolve error: `, reason);
+            throw new _errors_js__WEBPACK_IMPORTED_MODULE_6__/* .ContextError */ .af(`${id} - File resolve error: `, reason);
         }
     }));
     const failed = resolved.find((r) => r.status === 'rejected');
@@ -81453,11 +81489,8 @@ var log = __nccwpck_require__(7416);
 var external_node_crypto_ = __nccwpck_require__(7598);
 ;// CONCATENATED MODULE: ./src/tree.ts
 
-/** The SHA Git gives a blob of `content`, written as UTF-8, as the GitHub API writes it. */
-const gitBlobSha = (content) => {
-    const body = Buffer.from(content, 'utf8');
-    return (0,external_node_crypto_.createHash)('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
-};
+/** The SHA Git gives a blob of `content`. */
+const gitBlobSha = (content) => (0,external_node_crypto_.createHash)('sha1').update(`blob ${content.length}\0`).update(content).digest('hex');
 /** Whether `tree` has each file, with the same content and mode, and none of `deletePaths`. */
 const hasFiles = (tree, files, deletePaths) => {
     const entries = new Map(tree.entries.map((e) => [e.path, e]));

@@ -97,7 +97,7 @@ The main execution flow:
 ### Key Modules
 
 - **src/config.ts**: Zod schemas for configuration validation. Defines `Config`, `PatternConfig`, `SettingsConfig`, and related types. `parseRepositoryName()` splits a `repositories` entry into `{ owner, repo, branch }`; the schema rejects any entry it cannot split, so a bad entry fails at config load. `loadConfig()` falls back to the other YAML extension (`.yml`/`.yaml`) only when the configured file is missing
-- **src/github.ts**: GitHub API wrapper using Octokit. Returns `GitHubRepository` interface with methods for branches, commits, PRs, and merging. `createGitHub()` rejects, at startup, a `github_api_url` that is not an http or https URL or holds a user name or password
+- **src/github.ts**: GitHub API wrapper using Octokit. Returns `GitHubRepository` interface with methods for branches, commits, PRs, and merging. File contents are `Buffer`s: `createTree()` writes valid UTF-8 without NUL bytes inline and anything else as base64 blobs. `createGitHub()` rejects, at startup, a `github_api_url` that is not an http or https URL or holds a user name or password
 - **src/octokit.ts**: `createOctokit()` builds the Octokit used by `src/github.ts`, with a `request` hook that retries each request after a dropped connection or a 5xx response and waits out primary, secondary and GraphQL rate limits with a warning; a request that runs out of retries fails with its original error, or, when its response is still cut short, with an error that names the request
 - **src/inputs.ts**: GitHub Actions input parsing and validation
 - **src/signing.ts**: `loadCommitSignature()` checks the `gpg_*` inputs at startup, masks the key and passphrase, and decrypts the key once; `buildCommitSignature()` signs each commit with it
@@ -150,7 +150,7 @@ Directories are expanded by `resolveFiles()` in `src/resolve.ts`, and exclusions
 
 Templates are applied to:
 
-- File contents (if `template` object is provided in pattern)
+- File contents (if `template` object is provided in pattern), only of files that are valid UTF-8; other files, such as images, are synced byte for byte
 - Commit messages (`commit.format`, `commit.subject`)
 - Branch names (`branch.format`)
 - PR title and body (`pull_request.title`, `pull_request.body`)
@@ -184,7 +184,7 @@ Tests use Vitest. The test suite covers:
 
 - Utility functions (src/utils.test.ts)
 - Failure log formatting (src/errors.test.ts)
-- Resolving the files of a pattern against a temporary directory: `./` paths, `exclude`, symbolic links and their cycles, invalid `to` paths (src/resolve.test.ts)
+- Resolving the files of a pattern against a temporary directory: `./` paths, `exclude`, symbolic links and their cycles, invalid `to` paths, files that are not valid UTF-8, template errors naming the file (src/resolve.test.ts)
 - Checking the signing inputs and signing commits with generated keys (src/signing.test.ts)
 - Retrying requests and waiting out rate limits against a fake `fetch` (src/octokit.test.ts)
 - Rejecting a `github_api_url` that is not an http or https URL or holds credentials (src/github.test.ts)

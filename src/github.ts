@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import * as core from '@actions/core';
 import { isHttpError } from './errors.js';
 import type { Inputs } from './inputs.js';
@@ -57,7 +58,7 @@ export type CommitFileMode = '100644' | '100755' | '040000' | '160000' | '120000
 export type CommitFile = {
   path: string;
   mode: CommitFileMode;
-  content: string;
+  content: Buffer;
 };
 
 export type CommitDeleteFile = {
@@ -403,14 +404,29 @@ export const createGitHubRepository = async ({
     },
 
     createTree: async ({ parent, files, deleteFiles }) => {
+      // A tree entry's `content` is a UTF-8 string, in which bytes that are not
+      // valid UTF-8 would become U+FFFD, so such a file, and one with a NUL byte
+      // that GitHub is not known to keep, is written as a blob from base64 first.
+      // The blobs are created one at a time, as GitHub asks of requests that
+      // create content, to keep clear of secondary rate limits.
+      const entries: { mode: CommitFileMode; path: string; content?: string; sha?: string }[] = [];
+      for (const file of files) {
+        if (isUtf8(file.content) && !file.content.includes(0)) {
+          entries.push({ mode: file.mode, path: file.path, content: file.content.toString('utf8') });
+        } else {
+          const { data: blob } = await octokit.rest.git.createBlob({
+            ...defaults,
+            content: file.content.toString('base64'),
+            encoding: 'base64',
+          });
+          entries.push({ mode: file.mode, path: file.path, sha: blob.sha });
+        }
+      }
+
       const { data: tree } = await octokit.rest.git.createTree({
         ...defaults,
         base_tree: parent,
-        tree: files.map((file) => ({
-          mode: file.mode,
-          path: file.path,
-          content: file.content,
-        })),
+        tree: entries,
       });
 
       let filesToDelete: CommitDeleteFile[] = [];

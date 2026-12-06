@@ -56,6 +56,14 @@ const syncedEntries: GitTreeEntry[] = [
   { path: 'out/b.txt', mode: '100755', type: 'blob', sha: '63d8dbd40c23542e740659a7168a0ce3138ea748' },
 ];
 const listing = (...entries: GitTreeEntry[]): GitTree => ({ truncated: false, entries });
+// A file that is not valid UTF-8 (0x89, 0xff and 0xfe), with its blob SHA from `git hash-object`.
+const binaryFile = {
+  from: 'bin.dat',
+  to: 'bin.dat',
+  mode: '100644',
+  content: Buffer.from('89504e470d0a1a0afffe0062696e', 'hex'),
+} as const;
+const binaryBlobSha = 'ad52722b9907e27276a71e5033d55b1dd8d60648';
 
 const createRepo = (overrides: Partial<GitHubRepository> = {}): GitHubRepository => ({
   owner: 'owner',
@@ -104,8 +112,8 @@ const params = (
   config: resolveEntryConfig(undefined, { files: [], repositories: [], ...pattern }),
   branch: BRANCH,
   files: [
-    { from: 'a.txt', to: 'a.txt', mode: '100644', content: 'a' },
-    { from: 'shared/b.txt', to: 'out/b.txt', mode: '100755', content: 'b' },
+    { from: 'a.txt', to: 'a.txt', mode: '100644', content: Buffer.from('a') },
+    { from: 'shared/b.txt', to: 'out/b.txt', mode: '100755', content: Buffer.from('b') },
   ],
   deleteFiles: [
     { path: 'old.txt', type: 'file' },
@@ -135,8 +143,8 @@ test('creates a branch, commits onto it, and opens a pull request when none exis
   expect(repo.createTree).toHaveBeenCalledWith({
     parent: 'branch-sha',
     files: [
-      { path: 'a.txt', mode: '100644', content: 'a' },
-      { path: 'out/b.txt', mode: '100755', content: 'b' },
+      { path: 'a.txt', mode: '100644', content: Buffer.from('a') },
+      { path: 'out/b.txt', mode: '100755', content: Buffer.from('b') },
     ],
     deleteFiles: [
       { path: 'old.txt', mode: '100644', type: 'blob', sha: null },
@@ -269,6 +277,20 @@ test.each([
   expect(repo.createBranch).toHaveBeenCalledWith(BRANCH);
   expect(repo.createTree).toHaveBeenCalledOnce();
   expect(repo.commit).toHaveBeenCalledOnce();
+});
+
+test.each([
+  { name: 'the same bytes', sha: binaryBlobSha, writes: false },
+  // The blob an earlier version wrote, with each invalid byte replaced by U+FFFD.
+  { name: 'its bytes decoded as UTF-8', sha: '516aa2bb188c09006b3dce6d96615568cf3d67f2', writes: true },
+])('compares a file that is not valid UTF-8 by its bytes: base branch with $name', async ({ sha, writes }) => {
+  const entry: GitTreeEntry = { path: 'bin.dat', mode: '100644', type: 'blob', sha };
+  const repo = createRepo({ getTree: vi.fn(async () => listing(keepEntry, entry)) });
+
+  const result = await syncRepository({ ...params(repo), files: [binaryFile], deleteFiles: [] });
+
+  expect(repo.createTree).toHaveBeenCalledTimes(writes ? 1 : 0);
+  expect(result === null).toBe(!writes);
 });
 
 test('without a pull request, writes as usual when the listing of the base branch is truncated', async () => {
@@ -466,14 +488,17 @@ type ApiResponse = [status: number, body: unknown];
 
 // A repository from `createGitHubRepository` over a fake GitHub REST API. Each
 // route, keyed by method and path, answers its responses in order and repeats
-// the last; the requests are recorded as "METHOD path".
+// the last; the requests are recorded as "METHOD path", and their JSON bodies
+// by that key.
 const fakeApiRepository = async (routes: Record<string, ApiResponse[]>) => {
   const requests: string[] = [];
+  const bodies: Record<string, unknown[]> = {};
   const served = new Map<string, number>();
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const key = `${init?.method ?? 'GET'} ${decodeURIComponent(url.pathname)}`;
     requests.push(key);
+    if (typeof init?.body === 'string') (bodies[key] ??= []).push(JSON.parse(init.body));
     const responses = routes[key];
     const n = served.get(key) ?? 0;
     served.set(key, n + 1);
@@ -483,7 +508,7 @@ const fakeApiRepository = async (routes: Record<string, ApiResponse[]>) => {
   const octokit = getOctokit('token', { baseUrl: 'https://api.github.test', request: { fetch } });
   const repo = await createGitHubRepository({ octokit, name: 'owner/repo' });
   const writes = () => requests.filter((r) => !r.startsWith('GET '));
-  return { repo, requests, writes };
+  return { repo, requests, bodies, writes };
 };
 
 const notFound: ApiResponse = [404, { message: 'Not Found' }];
@@ -591,6 +616,42 @@ test('without a pull request, commits onto a base branch whose commit has the em
     `POST ${R}/pulls`,
   ]);
   expect(result).toMatchObject({ pullRequestUrl: 'https://github.com/owner/repo/pull/13' });
+});
+
+test('writes a file that is not valid UTF-8 or has a NUL byte as a blob from base64, and a text file inline in the tree', async () => {
+  const branchRef = `${R}/git/refs/heads/${BRANCH}`;
+  const api = await fakeApiRepository({
+    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}/pulls`]: [[200, []]],
+    [`GET ${R}/git/ref/heads/main`]: [[200, { object: { sha: 'main-sha' } }]],
+    [`GET ${R}/git/trees/main-sha`]: [treeJson(keepEntry)],
+    [`PATCH ${branchRef}`]: [[200, { object: { sha: 'main-sha' } }]],
+    [`POST ${R}/git/blobs`]: [
+      [201, { sha: binaryBlobSha }],
+      [201, { sha: 'nul-blob' }],
+    ],
+    [`POST ${R}/git/trees`]: [[201, { sha: 'new-tree', tree: [] }]],
+    [`POST ${R}/git/commits`]: [[201, { sha: 'commit-sha', message: 'm' }]],
+    [`GET ${R}/compare/main-sha...commit-sha`]: [filesJson],
+    [`POST ${R}/pulls`]: [[201, prJson(13)]],
+  });
+  const text = { from: 'café.txt', to: 'café.txt', mode: '100644', content: Buffer.from('café ✓\n') } as const;
+  const nul = { from: 'nul.dat', to: 'nul.dat', mode: '100644', content: Buffer.from('a\0b') } as const;
+
+  await syncRepository({ ...params(api.repo), files: [text, binaryFile, nul], deleteFiles: [] });
+
+  expect(api.bodies[`POST ${R}/git/blobs`]).toEqual([
+    { content: binaryFile.content.toString('base64'), encoding: 'base64' },
+    { content: nul.content.toString('base64'), encoding: 'base64' },
+  ]);
+  expect(api.bodies[`POST ${R}/git/trees`]?.[0]).toEqual({
+    base_tree: 'main-sha',
+    tree: [
+      { mode: '100644', path: 'café.txt', content: 'café ✓\n' },
+      { mode: '100644', path: 'bin.dat', sha: binaryBlobSha },
+      { mode: '100644', path: 'nul.dat', sha: 'nul-blob' },
+    ],
+  });
 });
 
 test('closes the existing pull request without pushing when its head already has the synced content and no diff', async () => {

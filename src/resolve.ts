@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import ejs from 'ejs';
@@ -94,6 +95,19 @@ const listFiles = async (root: string, cwd: string): Promise<string[]> => {
   return files;
 };
 
+/**
+ * Renders one file. The error names the file: an entry that is a directory
+ * names only the directory, and EJS, given no `filename`, prints `ejs` for it.
+ * `filename` is not passed because it would also change how `include` resolves.
+ */
+const render = (text: string, template: TemplateConfig, from: string): Buffer => {
+  try {
+    return Buffer.from(ejs.render(text, template), 'utf8');
+  } catch (e) {
+    throw new ContextError(`Render template "${from}" error: `, e);
+  }
+};
+
 const resolveEntry = async (
   f: string | FileConfig,
   { cwd, template, warn, id }: Omit<ResolveFilesParams, 'files' | 'index'> & { id: string },
@@ -135,10 +149,12 @@ const resolveEntry = async (
   return await Promise.all(
     paths.map(async ([from, to]) => {
       const fpath = path.resolve(cwd, from);
-      const raw = await fs.readFile(fpath, 'utf8');
+      const raw = await fs.readFile(fpath);
       const stat = await fs.stat(fpath);
       const mode = (stat.mode & fs.constants.S_IXUSR) !== 0 ? '100755' : '100644';
-      const content = template !== undefined ? ejs.render(raw, template) : raw;
+      // Decoding bytes that are not valid UTF-8 would replace them with U+FFFD,
+      // so such a file, an image for one, is synced as it is, without rendering.
+      const content = template !== undefined && isUtf8(raw) ? render(raw.toString('utf8'), template, from) : raw;
       return { from, to, mode, content } as const;
     }),
   );

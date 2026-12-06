@@ -61,6 +61,12 @@ export class ContextError extends Error {
   }
 }
 
+export const rethrow =
+  (context: string) =>
+  (e: unknown): never => {
+    throw new ContextError(context, e);
+  };
+
 const chainOf = (e: unknown): unknown[] => {
   const chain: unknown[] = [e];
   let current = e;

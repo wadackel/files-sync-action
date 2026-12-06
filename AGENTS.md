@@ -81,7 +81,7 @@ The main execution flow:
 1. **Load Configuration**: Parse `.github/files-sync-config.yaml` (or custom path) using Zod schemas
 2. **Process Patterns**: Iterate through each pattern in the configuration
 3. **Resolve Files**: Expand file/directory paths, apply exclusions, optionally render with EJS templates
-4. **Repository Operations**: For each target repository:
+4. **Repository Operations**: For each target repository (`syncRepository()` in `src/sync.ts`):
    - Initialize repository and find/create branch
    - Find existing PR or create new branch
    - Commit files (force mode overwrites from base, otherwise from head)
@@ -95,7 +95,9 @@ The main execution flow:
 - **src/config.ts**: Zod schemas for configuration validation. Defines `Config`, `PatternConfig`, `SettingsConfig`, and related types
 - **src/github.ts**: GitHub API wrapper using Octokit. Returns `GitHubRepository` interface with methods for branches, commits, PRs, and merging
 - **src/inputs.ts**: GitHub Actions input parsing and validation
+- **src/sync.ts**: `syncRepository()` synchronizes one repository through a `GitHubRepository`, and `createFailureControl()` stops the run at a failure or, with `continue_on_failure`, retries failed repositories once at the end
 - **src/errors.ts**: `ContextError` for adding context to an error, and `formatError` for the failure log
+- **src/log.ts**: Log helpers shared by `src/main.ts` and `src/sync.ts`, including `logFailure()`
 - **src/utils.ts**: Utility functions including `merge()` for deep merging configs, `convertValidBranchName()`, and `splitCommitMessage()`
 - **src/constants.ts**: Default configurations for commits, branches, PRs, and merge settings
 
@@ -105,8 +107,8 @@ The codebase uses plain `async`/`await`, and failures are thrown:
 
 - A function that can fail returns its value (a `Promise` of it when async) and throws an `Error` on failure; there is no result wrapper to unpack
 - The `GitHubRepository` methods in `src/github.ts` reject with the original error (an Octokit `HttpError`, a `GraphqlResponseError`, ...), never a copy of its message
-- To add context, wrap the error in a `ContextError` (`src/errors.ts`), which keeps it as `cause`; in `src/main.ts`, `.catch(rethrow('<context>: '))` names the step that failed
-- `run()` catches the failure of each repository's sync, then either fails the run or, with `continue_on_failure`, retries that repository at the end
+- To add context, wrap the error in a `ContextError` (`src/errors.ts`), which keeps it as `cause`; in `src/main.ts` and `src/sync.ts`, `.catch(rethrow('<context>: '))` names the step that failed
+- `createFailureControl()` (`src/sync.ts`) catches the failure of each repository's sync, then either fails the run or, with `continue_on_failure`, retries that repository at the end
 - Failures are logged through `formatError`: the first line is the context and the error (with the method, path and status of an Octokit `HttpError`), one `caused by:` line follows per cause, and the stacks go to the debug log only. Request bodies and headers are never logged
 
 Example pattern:
@@ -174,6 +176,7 @@ Tests use Vitest. The test suite covers:
 
 - Utility functions (src/utils.test.ts)
 - Failure log formatting (src/errors.test.ts)
+- Synchronizing one repository against a fake `GitHubRepository`, and continuing or retrying after a failure (src/sync.test.ts)
 - Configuration parsing and validation
 - E2E tests run in GitHub Actions (see .github/workflows/e2e.yaml)
 

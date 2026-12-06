@@ -376,7 +376,7 @@ patterns:
 
 `template` is a `PatternConfig` key and cannot be placed under `settings`. When it is omitted, file contents are copied verbatim and no [EJS][ejs] rendering happens at all.
 
-The variables defined here are passed to every file in the same pattern:
+The variables defined here are passed to every file in the same pattern. A file that is not valid UTF-8, such as an image, is copied as it is without rendering:
 
 ```yaml
 patterns:

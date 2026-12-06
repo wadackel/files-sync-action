@@ -162,7 +162,8 @@ export type SyncFile = {
   from: string;
   to: string;
   mode: CommitFileMode;
-  content: string;
+  /** The bytes to write, after rendering a template. */
+  content: Buffer;
 };
 
 export type SyncDeleteFile = {

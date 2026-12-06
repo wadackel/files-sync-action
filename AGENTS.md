@@ -82,8 +82,10 @@ The main execution flow:
 2. **Process Patterns**: Iterate through each pattern in the configuration
 3. **Resolve Files**: Expand file/directory paths, apply exclusions, optionally render with EJS templates
 4. **Repository Operations**: For each target repository (`syncRepository()` in `src/sync.ts`):
-   - Initialize repository and find/create branch
-   - Find existing PR or create new branch
+   - Initialize repository
+   - Find existing PR
+   - Read whether the PR head (or, without a PR, the base branch) already has the synced content, comparing Git blob SHAs and modes from tree listings (`src/tree.ts`); without a PR and with the content there, stop without writing anything
+   - Create the branch when there is no PR
    - Commit files (force mode overwrites from base, otherwise from head), unless the existing PR head already has the synced content
    - Compare commits to detect changes
    - Create/update PR, add labels/reviewers/assignees
@@ -96,6 +98,7 @@ The main execution flow:
 - **src/github.ts**: GitHub API wrapper using Octokit. Returns `GitHubRepository` interface with methods for branches, commits, PRs, and merging
 - **src/inputs.ts**: GitHub Actions input parsing and validation
 - **src/sync.ts**: `syncRepository()` synchronizes one repository through a `GitHubRepository`, and `createFailureControl()` stops the run at a failure or, with `continue_on_failure`, retries failed repositories once at the end
+- **src/tree.ts**: Compares files with a tree listing without writing: `gitBlobSha()`, `hasFiles()` and `hasSameOtherFiles()`
 - **src/errors.ts**: `ContextError` for adding context to an error, and `formatError` for the failure log
 - **src/log.ts**: Log helpers shared by `src/main.ts` and `src/sync.ts`, including `logFailure()`
 - **src/utils.ts**: Utility functions including `merge()` for deep merging configs, `convertValidBranchName()`, and `splitCommitMessage()`

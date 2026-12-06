@@ -556,6 +556,10 @@ The rendered message is split at the first line break: the first line becomes th
 
 If the target repository has a merge queue enabled, every mode except `admin` behaves as `auto`. A PR that cannot be merged is reported in the log and does not fail the workflow.
 
+GitHub works out in the background whether a PR can be merged, so right after the PR is opened or updated it may not know yet. The action then reads the PR again for up to 15 seconds before deciding. If GitHub still does not know, `immediate` reports the PR as one that cannot be merged, `auto` marks it as "auto-merge", and `admin` tries to merge it.
+
+When a PR is already marked as "auto-merge" with a `strategy` or merge commit message that differs from the configuration, the action replaces that auto-merge request, unless the repository has a merge queue, whose own rules decide how the PR is merged. If GitHub refuses the new request, the PR is left without auto-merge and the failure is reported.
+
 ### `MergeStrategy`
 
 | Enumerator | Description                                                                  |

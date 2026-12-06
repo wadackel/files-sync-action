@@ -187,6 +187,7 @@ Tests use Vitest. The test suite covers:
 - Checking the signing inputs and signing commits with generated keys (src/signing.test.ts)
 - Retrying requests and waiting out rate limits against a fake `fetch` (src/octokit.test.ts)
 - Rejecting a `github_api_url` that is not an http or https URL or holds credentials (src/github.test.ts)
+- Merging a pull request against a fake GitHub GraphQL API: waiting while GitHub has not worked out whether it can be merged, and replacing an outdated auto-merge request (src/github.test.ts)
 - Synchronizing one repository against a fake `GitHubRepository`, or against a fake GitHub REST API where its answers matter (such as the 404 for a listing of the empty tree), and continuing or retrying after a failure (src/sync.test.ts)
 - Configuration parsing and validation: `repositories` entries and the config file fallback (src/config.test.ts)
 - E2E tests run in GitHub Actions (see .github/workflows/e2e.yaml)

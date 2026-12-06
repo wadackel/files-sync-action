@@ -179,7 +179,7 @@ Tests use Vitest. The test suite covers:
 
 - Utility functions (src/utils.test.ts)
 - Failure log formatting (src/errors.test.ts)
-- Synchronizing one repository against a fake `GitHubRepository`, and continuing or retrying after a failure (src/sync.test.ts)
+- Synchronizing one repository against a fake `GitHubRepository`, or against a fake GitHub REST API where its answers matter (such as the 404 for a listing of the empty tree), and continuing or retrying after a failure (src/sync.test.ts)
 - Configuration parsing and validation
 - E2E tests run in GitHub Actions (see .github/workflows/e2e.yaml)
 

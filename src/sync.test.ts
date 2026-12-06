@@ -1,8 +1,16 @@
 import * as core from '@actions/core';
+import { getOctokit } from '@actions/github';
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { PatternConfig } from './config.js';
 import { ContextError } from './errors.js';
-import { MergeResult, type GitHubRepository, type GitTree, type GitTreeEntry, type PullRequest } from './github.js';
+import {
+  createGitHubRepository,
+  MergeResult,
+  type GitHubRepository,
+  type GitTree,
+  type GitTreeEntry,
+  type PullRequest,
+} from './github.js';
 import { createFailureControl, resolveEntryConfig, syncRepository, type SyncRepositoryParams } from './sync.js';
 
 // constants.ts reads the workflow context from the environment when imported.
@@ -437,6 +445,141 @@ test.each([
     }
   },
 );
+
+// The SHA of Git's empty tree. GitHub answers 404 to a listing of it, and of a
+// commit of it, as it does to a repository the token cannot read.
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+type ApiResponse = [status: number, body: unknown];
+
+// A repository from `createGitHubRepository` over a fake GitHub REST API. Each
+// route, keyed by method and path, answers its responses in order and repeats
+// the last; the requests are recorded as "METHOD path".
+const fakeApiRepository = async (routes: Record<string, ApiResponse[]>) => {
+  const requests: string[] = [];
+  const served = new Map<string, number>();
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const key = `${init?.method ?? 'GET'} ${decodeURIComponent(url.pathname)}`;
+    requests.push(key);
+    const responses = routes[key];
+    const n = served.get(key) ?? 0;
+    served.set(key, n + 1);
+    const [status, body] = responses?.[Math.min(n, responses.length - 1)] ?? [501, { message: `no route: ${key}` }];
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  };
+  const octokit = getOctokit('token', { baseUrl: 'https://api.github.test', request: { fetch } });
+  const repo = await createGitHubRepository({ octokit, name: 'owner/repo' });
+  const writes = () => requests.filter((r) => !r.startsWith('GET '));
+  return { repo, requests, writes };
+};
+
+const notFound: ApiResponse = [404, { message: 'Not Found' }];
+const commitJson = (sha: string, tree: string, parents: string[]): ApiResponse => [
+  200,
+  { sha, message: 'm', tree: { sha: tree }, parents: parents.map((p) => ({ sha: p })), verification: null },
+];
+const treeJson = (...entries: GitTreeEntry[]): ApiResponse => [200, { sha: 'tree', truncated: false, tree: entries }];
+const prJson = (number: number) => ({
+  number,
+  base: { sha: 'base-sha' },
+  head: { sha: 'head-sha' },
+  html_url: `https://github.com/owner/repo/pull/${number}`,
+});
+const filesJson: ApiResponse = [200, { files: [{ status: 'added', filename: 'a.txt' }] }];
+const R = '/repos/owner/repo';
+
+test('with force: true, keeps the pull request head that has the synced content when the base commit has the empty tree', async () => {
+  const api = await fakeApiRepository({
+    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}/pulls`]: [[200, [prJson(12)]]],
+    [`GET ${R}/git/commits/head-sha`]: [commitJson('head-sha', 'head-tree', ['base-sha'])],
+    [`GET ${R}/git/trees/head-tree`]: [treeJson(...syncedEntries)],
+    [`GET ${R}/git/commits/base-sha`]: [commitJson('base-sha', EMPTY_TREE, [])],
+    [`GET ${R}/git/trees/base-sha`]: [notFound],
+    [`GET ${R}/compare/base-sha...head-sha`]: [filesJson],
+    [`PATCH ${R}/pulls/12`]: [[200, prJson(12)]],
+  });
+
+  const result = await syncRepository(params(api.repo));
+
+  expect(api.requests).toContain(`GET ${R}/git/trees/base-sha`);
+  expect(api.writes()).toEqual([`PATCH ${R}/pulls/12`]);
+  expect(result).toMatchObject({ pullRequestUrl: 'https://github.com/owner/repo/pull/12' });
+  expect(infoLog()).toMatchObject({ Commit: 'Skipped — the pull request branch already has the synced content.' });
+});
+
+test('stops at a 404 for the listing of a commit whose tree is not the empty tree', async () => {
+  const api = await fakeApiRepository({
+    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}/pulls`]: [[200, [prJson(12)]]],
+    [`GET ${R}/git/commits/head-sha`]: [commitJson('head-sha', 'head-tree', ['base-sha'])],
+    [`GET ${R}/git/trees/head-tree`]: [treeJson(...syncedEntries)],
+    [`GET ${R}/git/commits/base-sha`]: [commitJson('base-sha', 'base-tree', [])],
+    [`GET ${R}/git/trees/base-sha`]: [notFound],
+  });
+
+  const error = await syncRepository(params(api.repo)).catch((e: unknown) => e);
+
+  expect(error).toBeInstanceOf(ContextError);
+  expect(String((error as Error).message)).toMatch(
+    /^patterns\.0 owner\/repo - Check synced content error: HttpError: Not Found/,
+  );
+  expect(api.writes()).toEqual([]);
+});
+
+test('stops at a 404 for the listing of a SHA that is no commit', async () => {
+  const api = await fakeApiRepository({
+    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}/pulls`]: [[200, [prJson(12)]]],
+    [`GET ${R}/git/commits/head-sha`]: [commitJson('head-sha', 'head-tree', ['base-sha'])],
+    [`GET ${R}/git/trees/head-tree`]: [notFound],
+    [`GET ${R}/git/commits/head-tree`]: [notFound],
+  });
+
+  const error = await syncRepository(params(api.repo)).catch((e: unknown) => e);
+
+  expect(String((error as Error).message)).toMatch(
+    /^patterns\.0 owner\/repo - Check synced content error: HttpError: Not Found .*\/git\/trees\/head-tree\)$/,
+  );
+  expect(api.writes()).toEqual([]);
+});
+
+test('without a pull request, commits onto a base branch whose commit has the empty tree', async () => {
+  const branchRef = `${R}/git/refs/heads/${BRANCH}`;
+  const api = await fakeApiRepository({
+    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}/pulls`]: [[200, []]],
+    [`GET ${R}/git/ref/heads/main`]: [[200, { object: { sha: 'main-sha' } }]],
+    [`GET ${R}/git/trees/main-sha`]: [notFound],
+    [`GET ${R}/git/commits/main-sha`]: [commitJson('main-sha', EMPTY_TREE, [])],
+    // The first update moves a branch that does not exist yet; the second moves it to the commit.
+    [`PATCH ${branchRef}`]: [
+      [422, { message: 'Reference does not exist' }],
+      [200, { object: { sha: 'commit-sha' } }],
+    ],
+    [`POST ${R}/git/refs`]: [[201, { object: { sha: 'main-sha' } }]],
+    [`POST ${R}/git/trees`]: [[201, { sha: 'new-tree', tree: [] }]],
+    [`POST ${R}/git/commits`]: [[201, { sha: 'commit-sha', message: 'm' }]],
+    [`GET ${R}/compare/main-sha...commit-sha`]: [filesJson],
+    [`POST ${R}/pulls`]: [[201, prJson(13)]],
+  });
+
+  const result = await syncRepository(params(api.repo));
+
+  // Read before the first write, and again by the check of the files to delete.
+  expect(api.requests.filter((r) => r === `GET ${R}/git/trees/main-sha`)).toHaveLength(2);
+  expect(api.writes()).toEqual([
+    `PATCH ${branchRef}`,
+    `POST ${R}/git/refs`,
+    `POST ${R}/git/trees`,
+    `POST ${R}/git/trees`,
+    `POST ${R}/git/commits`,
+    `PATCH ${branchRef}`,
+    `POST ${R}/pulls`,
+  ]);
+  expect(result).toMatchObject({ pullRequestUrl: 'https://github.com/owner/repo/pull/13' });
+});
 
 test('closes the existing pull request without pushing when its head already has the synced content and no diff', async () => {
   const repo = createRepo({

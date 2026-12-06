@@ -49764,7 +49764,8 @@ const defaultDeleteFile = {
 /* harmony export */   AL: () => (/* binding */ rethrow),
 /* harmony export */   U_: () => (/* binding */ formatErrorLog),
 /* harmony export */   Wk: () => (/* binding */ formatError),
-/* harmony export */   af: () => (/* binding */ ContextError)
+/* harmony export */   af: () => (/* binding */ ContextError),
+/* harmony export */   d: () => (/* binding */ isHttpError)
 /* harmony export */ });
 const isHttpError = (e) => e instanceof Error &&
     e.name === 'HttpError' &&
@@ -49851,9 +49852,11 @@ const formatErrorLog = ({ summary, causes }) => [summary, ...causes.map((c) => `
 
 // EXPORTS
 __nccwpck_require__.d(__webpack_exports__, {
-  Y: () => (/* binding */ MergeResult),
-  C: () => (/* binding */ createGitHub)
+  Yu: () => (/* binding */ MergeResult),
+  Cl: () => (/* binding */ createGitHub)
 });
+
+// UNUSED EXPORTS: createGitHubRepository
 
 // EXTERNAL MODULE: ./node_modules/.pnpm/@actions+core@3.0.1/node_modules/@actions/core/lib/core.js + 17 modules
 var core = __nccwpck_require__(6352);
@@ -83280,7 +83283,10 @@ var index$1 = /*#__PURE__*/_mergeNamespaces({
 
 
 
+// EXTERNAL MODULE: ./src/errors.ts
+var errors = __nccwpck_require__(1967);
 ;// CONCATENATED MODULE: ./src/github.ts
+
 
 
 
@@ -83325,11 +83331,30 @@ var MergeResult;
     MergeResult["Prepared"] = "The pull request was set to auto-merge.";
     MergeResult["Merged"] = "The pull request was merged.";
 })(MergeResult || (MergeResult = {}));
-const createGitHubRepository = async ({ octokit, name }) => {
+/** The SHA of Git's empty tree, the tree of a commit that has no files. */
+const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const createGitHubRepository = async ({ octokit, name, }) => {
     const [owner, repoName, baseBranch] = parseRepositoryName(name);
     const defaults = {
         owner,
         repo: repoName,
+    };
+    const isEmptyTree = async (sha) => sha === EMPTY_TREE_SHA ||
+        (await octokit.rest.git.getCommit({ ...defaults, commit_sha: sha }).then(({ data }) => data.tree.sha === EMPTY_TREE_SHA, () => false));
+    // GitHub answers 404 to a listing of the empty tree, though it exists, and
+    // also to a repository the token cannot read. So a 404 counts as an empty
+    // listing only when the SHA is the empty tree or a commit of it.
+    const listTree = async (sha) => {
+        try {
+            const { data } = await octokit.rest.git.getTree({ ...defaults, recursive: 'true', tree_sha: sha });
+            return { truncated: data.truncated, tree: data.tree };
+        }
+        catch (e) {
+            if ((0,errors/* isHttpError */.d)(e) && e.status === 404 && (await isEmptyTree(sha))) {
+                return { truncated: false, tree: [] };
+            }
+            throw e;
+        }
     };
     const { data: repo } = await octokit.rest.repos.get(defaults);
     const targetBranch = baseBranch ?? repo.default_branch;
@@ -83480,11 +83505,7 @@ const createGitHubRepository = async ({ octokit, name }) => {
                 // they should be removed to avoid the following error:
                 // HttpError: GitRPC::BadObjectState
                 // Get the entire tree of the parent commit
-                const { data: originTree } = await octokit.rest.git.getTree({
-                    ...defaults,
-                    recursive: 'true',
-                    tree_sha: parent,
-                });
+                const originTree = await listTree(parent);
                 if (originTree.truncated) {
                     core/* info */.pq('The tree in the requested repository was truncated due to size. This may cause issues with the deletion of files.');
                     core/* info */.pq('The limit for the tree array is 100,000 entries with a maximum size of 7 MB when using the recursive parameter. ');
@@ -83521,11 +83542,7 @@ const createGitHubRepository = async ({ octokit, name }) => {
             return newTree.sha;
         },
         getTree: async (sha) => {
-            const { data: tree } = await octokit.rest.git.getTree({
-                ...defaults,
-                recursive: 'true',
-                tree_sha: sha,
-            });
+            const tree = await listTree(sha);
             return {
                 truncated: tree.truncated,
                 entries: tree.tree.flatMap(({ path, mode, type, sha }) => path !== undefined && mode !== undefined && type !== undefined && sha !== undefined
@@ -83822,7 +83839,7 @@ const run = async () => {
     }
     _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_11__/* .json */ .Pq)(config)}`);
     const settings = config.settings;
-    const github = (0,_github_js__WEBPACK_IMPORTED_MODULE_9__/* .createGitHub */ .C)(inputs);
+    const github = (0,_github_js__WEBPACK_IMPORTED_MODULE_9__/* .createGitHub */ .Cl)(inputs);
     const prUrls = new Set();
     const syncedFiles = new Set();
     const control = (0,_sync_js__WEBPACK_IMPORTED_MODULE_12__/* .createFailureControl */ .o0)({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
@@ -86128,7 +86145,7 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
         })
             .catch((0,errors/* rethrow */.AL)(`${id} - PR merge error: `));
         (0,log/* info */.pq)('Pull Request Merge', mergeRes);
-        if (mergeRes === github/* MergeResult */.Y.Merged && mergeCfg.delete_branch) {
+        if (mergeRes === github/* MergeResult */.Yu.Merged && mergeCfg.delete_branch) {
             await repo.deleteBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Delete branch error: `));
             (0,log/* info */.pq)('Branch Deleted', `${name}@${branch}`);
         }

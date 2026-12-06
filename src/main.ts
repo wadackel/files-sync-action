@@ -29,6 +29,16 @@ const rethrow =
     throw new ContextError(context, e);
   };
 
+const renderIn =
+  (context: string) =>
+  (template: string, data: Record<string, unknown>): string => {
+    try {
+      return ejs.render(template, data);
+    } catch (e) {
+      throw new ContextError(context, e);
+    }
+  };
+
 // Logs a failure with its causes, and the stack of each error in the chain to
 // the debug log only. Returns the first line of the failure.
 const logFailure = (e: unknown, log: (message: string) => void, suffix = ''): string => {
@@ -224,7 +234,7 @@ const run = async (): Promise<number> => {
       const sync = async (): Promise<void> => {
         const repo = await github.initializeRepository(name).catch(rethrow(`${id} - Repository initializing error: `));
 
-        const branch = ejs.render(cfg.branch.format, {
+        const branch = renderIn(`${id} - Render branch name error: `)(cfg.branch.format, {
           prefix: cfg.branch.prefix,
           repository: convertValidBranchName(GH_REPOSITORY),
           index: i,
@@ -255,13 +265,14 @@ const run = async (): Promise<number> => {
         info('Branch SHA', parent);
 
         // Commit files
+        const renderCommitMessage = renderIn(`${id} - Render commit message error: `);
         const commit = await repo
           .commit({
             parent,
             branch,
-            message: ejs.render(cfg.commit.format, {
+            message: renderCommitMessage(cfg.commit.format, {
               prefix: cfg.commit.prefix,
-              subject: ejs.render(cfg.commit.subject, {
+              subject: renderCommitMessage(cfg.commit.subject, {
                 repository: GH_REPOSITORY,
                 index: i,
               }),
@@ -313,14 +324,15 @@ const run = async (): Promise<number> => {
         }
 
         // Create Pull Request
+        const renderPullRequest = renderIn(`${id} - Render pull request error: `);
         const pr = await repo
           .createOrUpdatePullRequest({
             number: existingPr?.number ?? null,
-            title: ejs.render(cfg.pull_request.title, {
+            title: renderPullRequest(cfg.pull_request.title, {
               repository: GH_REPOSITORY,
               index: i,
             }),
-            body: ejs.render([cfg.pull_request.body, PR_FOOTER].join('\n'), {
+            body: renderPullRequest([cfg.pull_request.body, PR_FOOTER].join('\n'), {
               github: GH_SERVER,
               repository: GH_REPOSITORY,
               workflow: GH_WORKFLOW,
@@ -387,10 +399,11 @@ const run = async (): Promise<number> => {
 
           const cc = mergeCfg.commit;
           if (cc.format) {
-            const message = ejs.render(cc.format, {
+            const renderMergeMessage = renderIn(`${id} - Render merge commit message error: `);
+            const message = renderMergeMessage(cc.format, {
               prefix: cc.prefix ?? '',
               subject: cc.subject
-                ? ejs.render(cc.subject, {
+                ? renderMergeMessage(cc.subject, {
                     repository: GH_REPOSITORY,
                     index: i,
                   })

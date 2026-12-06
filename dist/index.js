@@ -83724,6 +83724,14 @@ const info = (key, value) => _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info 
 const rethrow = (context) => (e) => {
     throw new _errors_js__WEBPACK_IMPORTED_MODULE_8__/* .ContextError */ .af(context, e);
 };
+const renderIn = (context) => (template, data) => {
+    try {
+        return ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(template, data);
+    }
+    catch (e) {
+        throw new _errors_js__WEBPACK_IMPORTED_MODULE_8__/* .ContextError */ .af(context, e);
+    }
+};
 // Logs a failure with its causes, and the stack of each error in the chain to
 // the debug log only. Returns the first line of the failure.
 const logFailure = (e, log, suffix = '') => {
@@ -83878,7 +83886,7 @@ const run = async () => {
             const id = `patterns.${i} ${name}`;
             const sync = async () => {
                 const repo = await github.initializeRepository(name).catch(rethrow(`${id} - Repository initializing error: `));
-                const branch = ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.branch.format, {
+                const branch = renderIn(`${id} - Render branch name error: `)(cfg.branch.format, {
                     prefix: cfg.branch.prefix,
                     repository: (0,_utils_js__WEBPACK_IMPORTED_MODULE_11__/* .convertValidBranchName */ .vH)(_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$),
                     index: i,
@@ -83907,13 +83915,14 @@ const run = async () => {
                 }
                 info('Branch SHA', parent);
                 // Commit files
+                const renderCommitMessage = renderIn(`${id} - Render commit message error: `);
                 const commit = await repo
                     .commit({
                     parent,
                     branch,
-                    message: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.commit.format, {
+                    message: renderCommitMessage(cfg.commit.format, {
                         prefix: cfg.commit.prefix,
-                        subject: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.commit.subject, {
+                        subject: renderCommitMessage(cfg.commit.subject, {
                             repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
                             index: i,
                         }),
@@ -83958,14 +83967,15 @@ const run = async () => {
                     return;
                 }
                 // Create Pull Request
+                const renderPullRequest = renderIn(`${id} - Render pull request error: `);
                 const pr = await repo
                     .createOrUpdatePullRequest({
                     number: existingPr?.number ?? null,
-                    title: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.pull_request.title, {
+                    title: renderPullRequest(cfg.pull_request.title, {
                         repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
                         index: i,
                     }),
-                    body: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render([cfg.pull_request.body, _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .PR_FOOTER */ .lz].join('\n'), {
+                    body: renderPullRequest([cfg.pull_request.body, _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .PR_FOOTER */ .lz].join('\n'), {
                         github: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_SERVER */ .Ad,
                         repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
                         workflow: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_WORKFLOW */ .E_,
@@ -84030,10 +84040,11 @@ const run = async () => {
                     let commitBody = null;
                     const cc = mergeCfg.commit;
                     if (cc.format) {
-                        const message = ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cc.format, {
+                        const renderMergeMessage = renderIn(`${id} - Render merge commit message error: `);
+                        const message = renderMergeMessage(cc.format, {
                             prefix: cc.prefix ?? '',
                             subject: cc.subject
-                                ? ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cc.subject, {
+                                ? renderMergeMessage(cc.subject, {
                                     repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
                                     index: i,
                                 })

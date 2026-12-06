@@ -13,7 +13,15 @@ import {
   type PullRequest,
 } from './github.js';
 import type { CommitSignature } from './signing.js';
-import { createFailureControl, resolveEntryConfig, syncRepository, type SyncRepositoryParams } from './sync.js';
+import {
+  checkSyncBranches,
+  createFailureControl,
+  renderBranchName,
+  resolveEntryConfig,
+  syncRepository,
+  uniqueRepositories,
+  type SyncRepositoryParams,
+} from './sync.js';
 
 // constants.ts reads the workflow context from the environment when imported.
 vi.hoisted(() => {
@@ -94,6 +102,7 @@ const params = (
   name: 'owner/repo',
   index: 0,
   config: resolveEntryConfig(undefined, { files: [], repositories: [], ...pattern }),
+  branch: BRANCH,
   files: [
     { from: 'a.txt', to: 'a.txt', mode: '100644', content: 'a' },
     { from: 'shared/b.txt', to: 'out/b.txt', mode: '100755', content: 'b' },
@@ -717,6 +726,97 @@ test('names the pattern, the repository and the template in the error of a faile
       'patterns.0 owner/repo - Render pull request error: ReferenceError: ejs:1\n >> 1| <%- missing %>\n\nmissing is not defined',
   });
   expect(repo.createOrUpdatePullRequest).not.toHaveBeenCalled();
+});
+
+test('renders the branch name of a pattern from the source repository and the index', () => {
+  const config = resolveEntryConfig({ branch: { prefix: 'sync' } }, { files: [], repositories: [] });
+
+  expect(renderBranchName({ config, index: 2 })).toBe('sync/source-repo-2');
+});
+
+test('names the pattern and the template in the error of a failed branch name render', () => {
+  const config = resolveEntryConfig(undefined, { files: [], repositories: [], branch: { format: '<%- missing %>' } });
+
+  expect(() => renderBranchName({ config, index: 1 })).toThrow(
+    /^patterns\.1 - Render branch name error: ReferenceError: .*missing is not defined$/s,
+  );
+});
+
+test.each([
+  {
+    name: 'the same repository with and without a target branch in one pattern',
+    targets: [
+      { index: 0, name: 'acme/target', branch: 'files-sync/source-repo-0' },
+      { index: 0, name: 'acme/target@dev', branch: 'files-sync/source-repo-0' },
+    ],
+    conflict:
+      'patterns.0 "acme/target" and patterns.0 "acme/target@dev" both use the branch "files-sync/source-repo-0" in acme/target',
+  },
+  {
+    name: 'two patterns whose branch format renders the same name',
+    targets: [
+      { index: 0, name: 'acme/target', branch: 'files-sync/shared' },
+      { index: 1, name: 'acme/target', branch: 'files-sync/shared' },
+    ],
+    conflict:
+      'patterns.0 "acme/target" and patterns.1 "acme/target" both use the branch "files-sync/shared" in acme/target',
+  },
+  {
+    name: 'the same repository written in another case',
+    targets: [
+      { index: 0, name: 'acme/target@main', branch: 'files-sync/shared' },
+      { index: 3, name: 'ACME/Target@dev', branch: 'files-sync/shared' },
+    ],
+    conflict:
+      'patterns.0 "acme/target@main" and patterns.3 "ACME/Target@dev" both use the branch "files-sync/shared" in ACME/Target',
+  },
+])('rejects $name', ({ targets, conflict }) => {
+  expect(() => checkSyncBranches(targets)).toThrow(
+    [
+      "Sync branch conflict: these targets would share one branch and one pull request, and overwrite each other's commits:",
+      `  - ${conflict}`,
+      'Give each pattern a branch of its own (keep <%- index %> in branch.format). To sync a repository to more than one target branch, put each "owner/repo" or "owner/repo@branch" in a pattern of its own.',
+    ].join('\n'),
+  );
+});
+
+test('lists every target that shares a branch with an earlier one', () => {
+  expect(() =>
+    checkSyncBranches([
+      { index: 0, name: 'acme/a', branch: 'shared' },
+      { index: 1, name: 'acme/a', branch: 'shared' },
+      { index: 2, name: 'acme/a@dev', branch: 'shared' },
+    ]),
+  ).toThrow(
+    /\n {2}- patterns\.0 "acme\/a" and patterns\.1 "acme\/a" .*\n {2}- patterns\.0 "acme\/a" and patterns\.2 "acme\/a@dev" /,
+  );
+});
+
+test('drops, with a warning, a repository that repeats an earlier one of the pattern in any case', () => {
+  const warn = vi.fn();
+
+  const repositories = uniqueRepositories({
+    index: 2,
+    repositories: ['acme/a', 'acme/b@dev', 'ACME/A', 'acme/a@dev', 'Acme/B@dev', 'acme/b@Dev'],
+    warn,
+  });
+
+  expect(repositories).toEqual(['acme/a', 'acme/b@dev', 'acme/a@dev', 'acme/b@Dev']);
+  expect(warn.mock.calls).toEqual([
+    ['patterns.2 - "ACME/A" repeats "acme/a" in the repositories, so it is synchronized once.'],
+    ['patterns.2 - "Acme/B@dev" repeats "acme/b@dev" in the repositories, so it is synchronized once.'],
+  ]);
+});
+
+test('accepts targets that use different branches or different repositories', () => {
+  expect(() =>
+    checkSyncBranches([
+      { index: 0, name: 'acme/target', branch: 'files-sync/source-repo-0' },
+      { index: 1, name: 'acme/target@dev', branch: 'files-sync/source-repo-1' },
+      { index: 2, name: 'acme/other', branch: 'files-sync/source-repo-1' },
+      { index: 2, name: 'other/target', branch: 'files-sync/source-repo-1' },
+    ]),
+  ).not.toThrow();
 });
 
 // Runs the syncs the way `run()` does: one after another, stopping when told to.

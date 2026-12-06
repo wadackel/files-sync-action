@@ -1,5 +1,5 @@
 import * as core from '@actions/core';
-import { loadConfig, type Config } from './config.js';
+import { loadConfig, type Config, type PatternConfig } from './config.js';
 import { defaultDeleteFile } from './constants.js';
 import { ContextError, rethrow } from './errors.js';
 import { createGitHub, type GitHub } from './github.js';
@@ -7,7 +7,16 @@ import { getInputs } from './inputs.js';
 import { json, logFailure } from './log.js';
 import { resolveFiles } from './resolve.js';
 import { loadCommitSignature, type CommitSignature } from './signing.js';
-import { createFailureControl, resolveEntryConfig, syncRepository, type SyncFile } from './sync.js';
+import {
+  checkSyncBranches,
+  createFailureControl,
+  renderBranchName,
+  resolveEntryConfig,
+  syncRepository,
+  uniqueRepositories,
+  type EntryConfig,
+  type SyncFile,
+} from './sync.js';
 
 // Pause applied after a repository fails, before moving on to the next one.
 const FAILURE_PAUSE_MS = 10_000;
@@ -45,12 +54,33 @@ const run = async (): Promise<number> => {
   const prUrls = new Set<string>();
   const syncedFiles = new Set<string>();
 
+  let patterns: { entry: PatternConfig; cfg: EntryConfig; branch: string; repositories: string[] }[];
+  try {
+    patterns = config.patterns.map((entry, index) => {
+      const cfg = resolveEntryConfig(settings, entry);
+      return {
+        entry,
+        cfg,
+        branch: renderBranchName({ config: cfg, index }),
+        repositories: uniqueRepositories({
+          index,
+          repositories: entry.repositories,
+          warn: (message) => core.warning(message),
+        }),
+      };
+    });
+    checkSyncBranches(
+      patterns.flatMap(({ repositories, branch }, index) => repositories.map((name) => ({ index, name, branch }))),
+    );
+  } catch (e) {
+    logFailure(e, core.setFailed);
+    return 1;
+  }
+
   const control = createFailureControl({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
 
-  for (const [i, entry] of config.patterns.entries()) {
+  for (const [i, { entry, cfg, branch, repositories }] of patterns.entries()) {
     core.info('	');
-
-    const cfg = resolveEntryConfig(settings, entry);
 
     core.debug(`patterns.${i} - merged config: ${json(cfg)}`);
 
@@ -97,7 +127,7 @@ const run = async (): Promise<number> => {
       core.debug(`  - delete "${deleteFile.path}" of type "${deleteFile.type}"`);
     }
 
-    for (const name of entry.repositories) {
+    for (const name of repositories) {
       core.info('	');
 
       const sync = async (): Promise<void> => {
@@ -105,7 +135,16 @@ const run = async (): Promise<number> => {
           .initializeRepository(name)
           .catch(rethrow(`patterns.${i} ${name} - Repository initializing error: `));
 
-        const result = await syncRepository({ repo, name, index: i, config: cfg, files, deleteFiles, sign });
+        const result = await syncRepository({
+          repo,
+          name,
+          index: i,
+          config: cfg,
+          branch,
+          files,
+          deleteFiles,
+          sign,
+        });
         if (result !== null) {
           prUrls.add(result.pullRequestUrl);
           for (const filename of result.syncedFiles) {

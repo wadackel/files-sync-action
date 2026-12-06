@@ -186,6 +186,8 @@ To keep going instead, set `continue_on_failure` to `true`. The action then logs
     continue_on_failure: true
 ```
 
+A `branch.format` that fails to render, or two targets that would share a branch (see [`branch.format`](#branchformat)), stops the run before any repository is written to, whatever `continue_on_failure` says: a retry would fail the same way.
+
 ## Inputs
 
 <!-- gha-inputs-start -->
@@ -470,6 +472,8 @@ The following template variables are available for various keys:
 | `prefix`     | `string` | Branch name prefix specified in [branch.prefix][BranchConfig]                                                     |
 | `repository` | `string` | Source repository name (the repository where the Action is being executed), encoded in a valid branch name format |
 | `index`      | `number` | Index of the file synchronization pattern                                                                         |
+
+The branch name has no variable for the target repository or its target branch, so every repository of a pattern gets the same name. Each target (a pattern and one of its repositories) needs a branch of its own in its repository: otherwise the targets share one PR and overwrite each other's commits. So the Action fails before writing anything when two targets would use the same branch in one repository, for example `owner/repo` and `owner/repo@dev` in one pattern, or two patterns targeting `owner/repo` with a `format` that leaves out `index`. To sync a repository to several target branches, list each `owner/repo@branch` in a pattern of its own. `owner/repo` and `owner/repo@main` are two targets even when `main` is the default branch, because the default branch is not known before the first request. A repository listed again in the same pattern with the same target branch part (owner and repository in any case) is the same target: it is synchronized once, with a warning.
 
 ### `PullRequestConfig`
 

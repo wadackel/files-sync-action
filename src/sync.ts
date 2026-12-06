@@ -1,6 +1,12 @@
 import * as core from '@actions/core';
 import ejs from 'ejs';
-import type { PatternConfig, SettingsConfig } from './config.js';
+import {
+  parseRepositoryName,
+  REPOSITORY_NAME_FORMAT,
+  type PatternConfig,
+  type RepositoryName,
+  type SettingsConfig,
+} from './config.js';
 import {
   GH_REPOSITORY,
   GH_RUN_ID,
@@ -60,6 +66,98 @@ const renderIn =
     }
   };
 
+/**
+ * The branch a pattern synchronizes through. Its template data has nothing
+ * about the target, so every repository of the pattern gets the same name.
+ */
+export const renderBranchName = ({ config, index }: { config: EntryConfig; index: number }): string =>
+  renderIn(`patterns.${index} - Render branch name error: `)(config.branch.format, {
+    prefix: config.branch.prefix,
+    repository: convertValidBranchName(GH_REPOSITORY),
+    index,
+  });
+
+const parseConfiguredRepository = (name: string): RepositoryName => {
+  const parsed = parseRepositoryName(name);
+  if (parsed === undefined) {
+    throw new Error(`Repository name must be in the ${REPOSITORY_NAME_FORMAT} format, not "${name}"`);
+  }
+  return parsed;
+};
+
+// GitHub matches owner and repository names in any case.
+const repositoryKey = ({ owner, repo }: RepositoryName) => `${owner}/${repo}`.toLowerCase();
+
+/**
+ * The repositories of one pattern without the entries that repeat an earlier
+ * one: the same owner and repository in any case, with the same target branch
+ * part. Each dropped entry is reported through `warn`, since synchronizing it
+ * again would only repeat the same target.
+ */
+export const uniqueRepositories = ({
+  index,
+  repositories,
+  warn,
+}: {
+  index: number;
+  repositories: string[];
+  warn: (message: string) => void;
+}): string[] => {
+  const firstByKey = new Map<string, string>();
+  for (const name of repositories) {
+    const parsed = parseConfiguredRepository(name);
+    const key = JSON.stringify([repositoryKey(parsed), parsed.branch ?? null]);
+    const first = firstByKey.get(key);
+    if (first === undefined) {
+      firstByKey.set(key, name);
+    } else {
+      warn(`patterns.${index} - "${name}" repeats "${first}" in the repositories, so it is synchronized once.`);
+    }
+  }
+  return [...firstByKey.values()];
+};
+
+export type SyncTarget = {
+  /** The index of the pattern in the configuration. */
+  index: number;
+  /** The repository as written in the configuration. */
+  name: string;
+  branch: string;
+};
+
+/**
+ * Throws when two targets would synchronize through the same branch of one
+ * repository: they would share one pull request, and each would overwrite the
+ * other's commits. `owner/repo` and `owner/repo@main` conflict even when
+ * main is the default branch, which is not known before the first request.
+ */
+export const checkSyncBranches = (targets: SyncTarget[]): void => {
+  const firstByKey = new Map<string, SyncTarget>();
+  const conflicts: string[] = [];
+  for (const target of targets) {
+    const parsed = parseConfiguredRepository(target.name);
+    const repository = `${parsed.owner}/${parsed.repo}`;
+    const key = JSON.stringify([repositoryKey(parsed), target.branch]);
+    const first = firstByKey.get(key);
+    if (first === undefined) {
+      firstByKey.set(key, target);
+      continue;
+    }
+    conflicts.push(
+      `patterns.${first.index} "${first.name}" and patterns.${target.index} "${target.name}" both use the branch "${target.branch}" in ${repository}`,
+    );
+  }
+  if (conflicts.length > 0) {
+    throw new Error(
+      [
+        "Sync branch conflict: these targets would share one branch and one pull request, and overwrite each other's commits:",
+        ...conflicts.map((c) => `  - ${c}`),
+        'Give each pattern a branch of its own (keep <%- index %> in branch.format). To sync a repository to more than one target branch, put each "owner/repo" or "owner/repo@branch" in a pattern of its own.',
+      ].join('\n'),
+    );
+  }
+};
+
 export type SyncFile = {
   from: string;
   to: string;
@@ -79,6 +177,8 @@ export type SyncRepositoryParams = {
   /** The index of the pattern in the configuration. */
   index: number;
   config: EntryConfig;
+  /** The pattern's branch, from `renderBranchName()`. */
+  branch: string;
   files: SyncFile[];
   deleteFiles: SyncDeleteFile[];
   sign: CommitSignature | null;
@@ -187,17 +287,12 @@ export const syncRepository = async ({
   name,
   index,
   config: cfg,
+  branch,
   files,
   deleteFiles,
   sign,
 }: SyncRepositoryParams): Promise<SyncRepositoryResult | null> => {
   const id = `patterns.${index} ${name}`;
-
-  const branch = renderIn(`${id} - Render branch name error: `)(cfg.branch.format, {
-    prefix: cfg.branch.prefix,
-    repository: convertValidBranchName(GH_REPOSITORY),
-    index,
-  });
 
   info('Repository', name);
   info('Branch', branch);

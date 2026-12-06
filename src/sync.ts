@@ -11,7 +11,16 @@ import {
   defaultEntryConfig,
 } from './constants.js';
 import { ContextError, rethrow } from './errors.js';
-import { MergeResult, type CommitFileMode, type CommitSignature, type GitHubRepository } from './github.js';
+import {
+  MergeResult,
+  type Commit,
+  type CommitFileMode,
+  type CommitSignature,
+  type GitHubRepository,
+  type GitHubRepositoryCommitParams,
+  type GitHubRepositoryCreateTreeParams,
+  type PullRequest,
+} from './github.js';
 import { info, json, logFailure } from './log.js';
 import { convertValidBranchName, merge, splitCommitMessage } from './utils.js';
 
@@ -78,6 +87,41 @@ export type SyncRepositoryResult = {
   syncedFiles: string[];
 };
 
+type CommitUnlessSyncedParams = GitHubRepositoryCreateTreeParams &
+  Omit<GitHubRepositoryCommitParams, 'tree'> & {
+    repo: GitHubRepository;
+    existingPr: PullRequest | null;
+  };
+
+/**
+ * Commits the files onto `parent` and moves the branch to the commit, unless
+ * the existing pull request's head is already what that would produce: with
+ * `force`, a commit of the same tree on the base; without it, the same tree.
+ * Then nothing is pushed, and the head is returned with `created: false`.
+ * With `sign`, the head must also be verified, as every commit the action
+ * creates is.
+ */
+const commitUnlessSynced = async ({
+  repo,
+  existingPr,
+  parent,
+  files,
+  deleteFiles,
+  ...params
+}: CommitUnlessSyncedParams): Promise<{ commit: Commit; created: boolean }> => {
+  const tree = await repo.createTree({ parent, files, deleteFiles });
+
+  if (existingPr !== null) {
+    const head = await repo.getCommit(existingPr.head.sha);
+    const onBase = head.parents.length === 1 && head.parents[0] === existingPr.base.sha;
+    if (head.tree === tree && (!params.force || onBase) && (params.sign === null || head.verified)) {
+      return { commit: head, created: false };
+    }
+  }
+
+  return { commit: await repo.commit({ ...params, parent, tree }), created: true };
+};
+
 /**
  * Commits the files to the pattern's branch of one repository and opens or
  * updates its pull request. When the branch ends up with no difference from
@@ -127,42 +171,47 @@ export const syncRepository = async ({
 
   // Commit files
   const renderCommitMessage = renderIn(`${id} - Render commit message error: `);
-  const commit = await repo
-    .commit({
-      parent,
-      branch,
-      message: renderCommitMessage(cfg.commit.format, {
-        prefix: cfg.commit.prefix,
-        subject: renderCommitMessage(cfg.commit.subject, {
-          repository: GH_REPOSITORY,
-          index,
-        }),
-        repository: GH_REPOSITORY,
-        index,
-      }),
-      files: files.map((file) => ({
-        path: file.to,
-        mode: file.mode,
-        content: file.content,
-      })),
-      deleteFiles: deleteFiles.map((deleteFile) => ({
-        path: deleteFile.path,
-        mode: deleteFile.type === 'directory' ? '040000' : '100644',
-        type: deleteFile.type === 'directory' ? 'tree' : 'blob',
-        sha: null,
-      })),
-      force: cfg.pull_request.force,
-      sign,
-    })
-    .catch((e: unknown) => {
-      core.info(
-        'If pushing to .github/workflows, make sure the github token has the "workflow" scope. See: https://github.com/wadackel/files-sync-action?tab=readme-ov-file#authentication',
-      );
-      return rethrow(`${id} - Commit error: `)(e);
-    });
+  const message = renderCommitMessage(cfg.commit.format, {
+    prefix: cfg.commit.prefix,
+    subject: renderCommitMessage(cfg.commit.subject, {
+      repository: GH_REPOSITORY,
+      index,
+    }),
+    repository: GH_REPOSITORY,
+    index,
+  });
+  const { commit, created } = await commitUnlessSynced({
+    repo,
+    existingPr,
+    parent,
+    branch,
+    message,
+    force: cfg.pull_request.force,
+    sign,
+    files: files.map((file) => ({
+      path: file.to,
+      mode: file.mode,
+      content: file.content,
+    })),
+    deleteFiles: deleteFiles.map((deleteFile) => ({
+      path: deleteFile.path,
+      mode: deleteFile.type === 'directory' ? '040000' : '100644',
+      type: deleteFile.type === 'directory' ? 'tree' : 'blob',
+      sha: null,
+    })),
+  }).catch((e: unknown) => {
+    core.info(
+      'If pushing to .github/workflows, make sure the github token has the "workflow" scope. See: https://github.com/wadackel/files-sync-action?tab=readme-ov-file#authentication',
+    );
+    return rethrow(`${id} - Commit error: `)(e);
+  });
   core.debug(`commit: ${json(commit)}`);
   info('Commit SHA', commit.sha);
-  info('Commit', `"${commit.message}"`);
+  if (created) {
+    info('Commit', `"${commit.message}"`);
+  } else {
+    info('Commit', 'Skipped — the pull request branch already has the synced content.');
+  }
 
   const diff = await repo
     .compareCommits(existingPr !== null ? existingPr.base.sha : parent, commit.sha)

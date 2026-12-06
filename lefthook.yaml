@@ -1,9 +1,9 @@
 pre-commit:
   parallel: true
   commands:
-    prettier:
+    oxfmt:
       glob: '*.{js,ts,tsx,md,yaml,json,json5}'
-      run: npx prettier --write {staged_files}
+      run: npx oxfmt --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
     oxlint:
       glob: '*.{js,ts,tsx}'

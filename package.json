@@ -3,9 +3,9 @@
   "type": "module",
   "scripts": {
     "build": "ncc build src/main.ts --source-map --license licenses.txt",
-    "format": "oxlint --fix && prettier --write .",
+    "format": "oxlint --fix && oxfmt",
     "format:lint": "oxlint --fix",
-    "format:prettier": "prettier --write .",
+    "format:oxfmt": "oxfmt",
     "generate": "pnpm generate:inputs && pnpm generate:docs && pnpm format",
     "generate:docs": "gha-docgen",
     "generate:inputs": "tsx ./scripts/generate-inputs.ts",
@@ -16,27 +16,6 @@
     "test:watch": "pnpm test --watch",
     "typecheck": "tsc --skipLibCheck",
     "typecheck//": "See https://github.com/vitejs/vite/issues/11552"
-  },
-  "commitlint": {
-    "extends": [
-      "@commitlint/config-conventional"
-    ]
-  },
-  "release": {
-    "branches": [
-      "main"
-    ],
-    "plugins": [
-      [
-        "@semantic-release/commit-analyzer",
-        {
-          "preset": "conventionalcommits"
-        }
-      ],
-      "@semantic-release/release-notes-generator",
-      "@semantic-release/github",
-      "semantic-release-major-tag"
-    ]
   },
   "dependencies": {
     "@actions/core": "^3.0.0",
@@ -64,10 +43,9 @@
     "conventional-changelog-conventionalcommits": "8.0.0",
     "gha-docgen": "2.0.0",
     "lefthook": "2.1.10",
+    "oxfmt": "0.80.0",
     "oxlint": "1.79.0",
     "oxlint-tsgolint": "0.25.0",
-    "prettier": "3.9.6",
-    "prettier-plugin-packagejson": "3.0.2",
     "semantic-release": "25.0.9",
     "semantic-release-major-tag": "0.3.2",
     "ts-dedent": "2.3.0",
@@ -77,6 +55,27 @@
     "typescript": "5.9.3",
     "vite": "7.3.6",
     "vitest": "4.1.11"
+  },
+  "commitlint": {
+    "extends": [
+      "@commitlint/config-conventional"
+    ]
+  },
+  "release": {
+    "branches": [
+      "main"
+    ],
+    "plugins": [
+      [
+        "@semantic-release/commit-analyzer",
+        {
+          "preset": "conventionalcommits"
+        }
+      ],
+      "@semantic-release/release-notes-generator",
+      "@semantic-release/github",
+      "semantic-release-major-tag"
+    ]
   },
   "packageManager": "pnpm@10.34.5"
 }

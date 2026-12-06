@@ -16,18 +16,29 @@ import {
   defaultFile,
   defaultDeleteFile,
 } from './constants.js';
+import { ContextError, formatError, formatErrorLog } from './errors.js';
 import { createGitHub, MergeResult, type CommitSignature } from './github.js';
 import { getInputs } from './inputs.js';
 import { convertValidBranchName, merge, splitCommitMessage } from './utils.js';
 
 const json = (input: unknown) => JSON.stringify(input, null, '  ');
 const info = (key: string, value: string) => core.info(`${key.padStart(21)}: ${value}`);
-const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const rethrow =
-  (format: (message: string) => string) =>
+  (context: string) =>
   (e: unknown): never => {
-    throw new Error(format(errorMessage(e)));
+    throw new ContextError(context, e);
   };
+
+// Logs a failure with its causes, and the stack of each error in the chain to
+// the debug log only. Returns the first line of the failure.
+const logFailure = (e: unknown, log: (message: string) => void, suffix = ''): string => {
+  const { summary, causes, stacks } = formatError(e);
+  log(formatErrorLog({ summary: `${summary}${suffix}`, causes }));
+  for (const [i, stack] of stacks.entries()) {
+    core.debug(i === 0 ? stack : `caused by: ${stack}`);
+  }
+  return summary;
+};
 
 // Pause applied after a repository fails, before moving on to the next one.
 const FAILURE_PAUSE_MS = 10_000;
@@ -72,7 +83,7 @@ const run = async (): Promise<number> => {
   try {
     config = await loadConfig(inputs.config_file);
   } catch (e) {
-    core.setFailed(`Load config error: ${inputs.config_file}#${errorMessage(e)}`);
+    logFailure(new ContextError(`Load config error: ${inputs.config_file}#`, e), core.setFailed);
     return 1;
   }
   core.debug(`config: ${json(config)}`);
@@ -164,14 +175,14 @@ const run = async (): Promise<number> => {
             }),
           );
         } catch (reason) {
-          throw new Error(`${id} - File resolve error: ${String(reason)}`);
+          throw new ContextError(`${id} - File resolve error: `, reason);
         }
       }),
     );
 
     const failed = resolved.find((r) => r.status === 'rejected');
     if (failed !== undefined) {
-      core.setFailed(errorMessage(failed.reason));
+      logFailure(failed.reason, core.setFailed);
       return 1;
     }
     const files = resolved.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
@@ -211,9 +222,7 @@ const run = async (): Promise<number> => {
       const id = `patterns.${i} ${name}`;
 
       const sync = async (): Promise<void> => {
-        const repo = await github
-          .initializeRepository(name)
-          .catch(rethrow((m) => `${id} - Repository initializing error: ${m}`));
+        const repo = await github.initializeRepository(name).catch(rethrow(`${id} - Repository initializing error: `));
 
         const branch = ejs.render(cfg.branch.format, {
           prefix: cfg.branch.prefix,
@@ -227,7 +236,7 @@ const run = async (): Promise<number> => {
         // Find existing PR
         const existingPr = await repo
           .findExistingPullRequestByBranch(branch)
-          .catch(rethrow((m) => `${id} - Find existing pull request error: ${m}`));
+          .catch(rethrow(`${id} - Find existing pull request error: `));
         core.debug(`existing pull request: ${json(existingPr)}`);
 
         // Get parent SHA
@@ -240,7 +249,7 @@ const run = async (): Promise<number> => {
           }
           info('Existing Pull Request', existingPr.html_url);
         } else {
-          const b = await repo.createBranch(branch).catch(rethrow((m) => `${id} - Create branch error: ${m}`));
+          const b = await repo.createBranch(branch).catch(rethrow(`${id} - Create branch error: `));
           parent = b.sha;
         }
         info('Branch SHA', parent);
@@ -277,7 +286,7 @@ const run = async (): Promise<number> => {
             core.info(
               'If pushing to .github/workflows, make sure the github token has the "workflow" scope. See: https://github.com/wadackel/files-sync-action?tab=readme-ov-file#authentication',
             );
-            return rethrow((m) => `${id} - ${m}`)(e);
+            return rethrow(`${id} - Commit error: `)(e);
           });
         core.debug(`commit: ${json(commit)}`);
         info('Commit SHA', commit.sha);
@@ -285,7 +294,7 @@ const run = async (): Promise<number> => {
 
         const diff = await repo
           .compareCommits(existingPr !== null ? existingPr.base.sha : parent, commit.sha)
-          .catch(rethrow((m) => `${id} - Compare commits error: ${m}`));
+          .catch(rethrow(`${id} - Compare commits error: `));
         core.debug(`diff: ${json(diff)}`);
         info('Changed Files', String(diff.length));
 
@@ -294,13 +303,11 @@ const run = async (): Promise<number> => {
           info('Status', 'Skipping — no changes detected.');
 
           if (existingPr !== null) {
-            await repo
-              .closePullRequest(existingPr.number)
-              .catch(rethrow((m) => `${id} - Close pull request error: ${m}`));
+            await repo.closePullRequest(existingPr.number).catch(rethrow(`${id} - Close pull request error: `));
             core.debug(`${name}: #${existingPr.number} closed`);
           }
 
-          await repo.deleteBranch(branch).catch(rethrow((m) => `${id} - Delete branch error: ${m}`));
+          await repo.deleteBranch(branch).catch(rethrow(`${id} - Delete branch error: `));
           core.debug(`${name}: branch "${branch}" deleted`);
           return;
         }
@@ -337,7 +344,7 @@ const run = async (): Promise<number> => {
             }),
             branch,
           })
-          .catch(rethrow((m) => `${id} - Create(Update) pull request error: ${m}`));
+          .catch(rethrow(`${id} - Create(Update) pull request error: `));
         core.debug(`pull request: ${json(pr)}`);
         info('Pull Request', pr.html_url);
 
@@ -345,7 +352,7 @@ const run = async (): Promise<number> => {
         if (cfg.pull_request.labels.length > 0) {
           await repo
             .addPullRequestLabels(pr.number, cfg.pull_request.labels)
-            .catch(rethrow((m) => `${id} - Add labels error: ${m}`));
+            .catch(rethrow(`${id} - Add labels error: `));
           info('Labels', cfg.pull_request.labels.join(', '));
         } else {
           info('Labels', 'None');
@@ -355,7 +362,7 @@ const run = async (): Promise<number> => {
         if (cfg.pull_request.reviewers.length > 0) {
           await repo
             .addPullRequestReviewers(pr.number, cfg.pull_request.reviewers)
-            .catch(rethrow((m) => `${id} - Add reviewers error: ${m}`));
+            .catch(rethrow(`${id} - Add reviewers error: `));
           info('Reviewers', cfg.pull_request.reviewers.join(', '));
         } else {
           info('Reviewers', 'None');
@@ -365,7 +372,7 @@ const run = async (): Promise<number> => {
         if (cfg.pull_request.assignees.length > 0) {
           await repo
             .addPullRequestAssignees(pr.number, cfg.pull_request.assignees)
-            .catch(rethrow((m) => `${id} - Add assignees error: ${m}`));
+            .catch(rethrow(`${id} - Add assignees error: `));
           info('Assignees', cfg.pull_request.assignees.join(', '));
         } else {
           info('Assignees', 'None');
@@ -405,11 +412,11 @@ const run = async (): Promise<number> => {
               commitHeadline,
               commitBody,
             })
-            .catch(rethrow((m) => `${id} - PR merge error: ${m}`));
+            .catch(rethrow(`${id} - PR merge error: `));
           info('Pull Request Merge', mergeRes);
 
           if (mergeRes === MergeResult.Merged && mergeCfg.delete_branch) {
-            await repo.deleteBranch(branch).catch(rethrow((m) => `${id} - Delete branch error: ${m}`));
+            await repo.deleteBranch(branch).catch(rethrow(`${id} - Delete branch error: `));
             info('Branch Deleted', `${name}@${branch}`);
           }
         }
@@ -427,12 +434,11 @@ const run = async (): Promise<number> => {
       try {
         await sync();
       } catch (e) {
-        const message = errorMessage(e);
         if (!continueOnFailure) {
-          core.setFailed(message);
+          logFailure(e, core.setFailed);
           return 1;
         }
-        core.warning(`${message} (will retry at the end of the run)`);
+        logFailure(e, core.warning, ' (will retry at the end of the run)');
         info('Status', 'Failed — continuing with the next repository.');
         failures.push({ id, sync });
         await sleep(FAILURE_PAUSE_MS);
@@ -451,10 +457,9 @@ const run = async (): Promise<number> => {
       try {
         await sync();
       } catch (e) {
-        const message = errorMessage(e);
-        core.error(message);
+        const summary = logFailure(e, core.error);
         info('Status', 'Failed on retry.');
-        unrecovered.push(message);
+        unrecovered.push(summary);
       }
     }
   }
@@ -476,6 +481,6 @@ try {
   const code = await run();
   process.exit(code);
 } catch (e) {
-  core.setFailed(e as Error);
+  logFailure(e, core.setFailed);
   process.exit(1);
 }

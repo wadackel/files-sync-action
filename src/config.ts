@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as YAML from 'yaml';
-import { ZodError, z } from 'zod';
+import { z } from 'zod';
 import { fromZodError } from 'zod-validation-error';
 
 // Schema
@@ -96,39 +96,35 @@ export type Config = z.infer<typeof configSchema>;
 
 // Loader
 export const loadConfig = async (filepath: string): Promise<Config> => {
-  try {
-    const raw = await (async () => {
-      try {
-        return await fs.readFile(filepath, 'utf8');
-      } catch (e) {
-        // Try loading alternative extensions.
-        const parts = path.parse(filepath);
-        let ext = '';
-        switch (parts.ext) {
-          case '.yml':
-            ext = '.yaml';
-            break;
-          case '.yaml':
-            ext = '.yml';
-            break;
-          default:
-            throw e;
-        }
-        return await fs.readFile(path.join(parts.dir, parts.name + ext), 'utf8');
+  const raw = await (async () => {
+    try {
+      return await fs.readFile(filepath, 'utf8');
+    } catch (e) {
+      // Try loading alternative extensions.
+      const parts = path.parse(filepath);
+      let ext = '';
+      switch (parts.ext) {
+        case '.yml':
+          ext = '.yaml';
+          break;
+        case '.yaml':
+          ext = '.yml';
+          break;
+        default:
+          throw e;
       }
-    })();
-    const yaml = YAML.parse(raw) as unknown;
-    return configSchema.parse(yaml);
-  } catch (reason) {
-    if (reason instanceof ZodError) {
-      throw new Error(
-        fromZodError(reason, {
-          includePath: true,
-          prefixSeparator: '\n',
-          issueSeparator: '\n',
-        }).message,
-      );
+      return await fs.readFile(path.join(parts.dir, parts.name + ext), 'utf8');
     }
-    throw new Error(String(reason));
+  })();
+  const yaml = YAML.parse(raw) as unknown;
+  const result = configSchema.safeParse(yaml);
+  if (!result.success) {
+    // The ValidationError keeps the ZodError as its cause.
+    throw fromZodError(result.error, {
+      includePath: true,
+      prefixSeparator: '\n',
+      issueSeparator: '\n',
+    });
   }
+  return result.data;
 };

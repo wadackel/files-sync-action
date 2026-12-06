@@ -49635,41 +49635,38 @@ const configSchema = object({
 });
 // Loader
 const loadConfig = async (filepath) => {
-    try {
-        const raw = await (async () => {
-            try {
-                return await promises_.readFile(filepath, 'utf8');
-            }
-            catch (e) {
-                // Try loading alternative extensions.
-                const parts = external_node_path_.parse(filepath);
-                let ext = '';
-                switch (parts.ext) {
-                    case '.yml':
-                        ext = '.yaml';
-                        break;
-                    case '.yaml':
-                        ext = '.yml';
-                        break;
-                    default:
-                        throw e;
-                }
-                return await promises_.readFile(external_node_path_.join(parts.dir, parts.name + ext), 'utf8');
-            }
-        })();
-        const yaml = dist/* parse */.qg(raw);
-        return configSchema.parse(yaml);
-    }
-    catch (reason) {
-        if (reason instanceof ZodError) {
-            throw new Error(fromZodError(reason, {
-                includePath: true,
-                prefixSeparator: '\n',
-                issueSeparator: '\n',
-            }).message);
+    const raw = await (async () => {
+        try {
+            return await promises_.readFile(filepath, 'utf8');
         }
-        throw new Error(String(reason));
+        catch (e) {
+            // Try loading alternative extensions.
+            const parts = external_node_path_.parse(filepath);
+            let ext = '';
+            switch (parts.ext) {
+                case '.yml':
+                    ext = '.yaml';
+                    break;
+                case '.yaml':
+                    ext = '.yml';
+                    break;
+                default:
+                    throw e;
+            }
+            return await promises_.readFile(external_node_path_.join(parts.dir, parts.name + ext), 'utf8');
+        }
+    })();
+    const yaml = dist/* parse */.qg(raw);
+    const result = configSchema.safeParse(yaml);
+    if (!result.success) {
+        // The ValidationError keeps the ZodError as its cause.
+        throw fromZodError(result.error, {
+            includePath: true,
+            prefixSeparator: '\n',
+            issueSeparator: '\n',
+        });
     }
+    return result.data;
 };
 
 
@@ -49756,6 +49753,90 @@ const defaultFile = {
 const defaultDeleteFile = {
     type: 'file',
 };
+
+
+/***/ }),
+
+/***/ 1967:
+/***/ ((__unused_webpack_module, __webpack_exports__, __nccwpck_require__) => {
+
+/* harmony export */ __nccwpck_require__.d(__webpack_exports__, {
+/* harmony export */   U_: () => (/* binding */ formatErrorLog),
+/* harmony export */   Wk: () => (/* binding */ formatError),
+/* harmony export */   af: () => (/* binding */ ContextError)
+/* harmony export */ });
+const isHttpError = (e) => e instanceof Error &&
+    e.name === 'HttpError' &&
+    typeof e.status === 'number' &&
+    typeof e.request?.method === 'string' &&
+    typeof e.request?.url === 'string';
+// Decoded, so that a ref reads `heads/main` rather than `heads%2Fmain`.
+const requestPath = (url) => {
+    const pathname = URL.canParse(url) ? new URL(url).pathname : url.replace(/[?#].*$/, '');
+    try {
+        return decodeURIComponent(pathname);
+    }
+    catch {
+        return pathname;
+    }
+};
+/**
+ * Describes one error, without its cause. An Octokit HTTP error gets its
+ * method and path, and its status only when GitHub responded: a failed
+ * connection is reported as 500 without any response. The request body and
+ * headers are never included.
+ */
+const describeError = (e) => {
+    if (isHttpError(e)) {
+        const status = e.response !== undefined ? `${e.status} ` : '';
+        return `${String(e)} (${status}${e.request.method} ${requestPath(e.request.url)})`;
+    }
+    // A ZodError's message is its issues as pretty-printed JSON, which the
+    // ValidationError wrapping it already lists one per line.
+    const issues = e instanceof Error && e.name === 'ZodError' ? e.issues : undefined;
+    if (Array.isArray(issues)) {
+        return `ZodError: ${issues.length} issue${issues.length === 1 ? '' : 's'}`;
+    }
+    return String(e);
+};
+/**
+ * Wraps an error to add context. The message is the context followed by the
+ * description of the wrapped error, which is kept as `cause`.
+ */
+class ContextError extends Error {
+    constructor(context, cause) {
+        super(`${context}${describeError(cause)}`, { cause });
+        this.name = 'ContextError';
+    }
+    // The message already says what failed, so wrapping a ContextError again
+    // adds no class name to it.
+    toString() {
+        return this.message;
+    }
+}
+const chainOf = (e) => {
+    const chain = [e];
+    let current = e;
+    while (current instanceof Error && current.cause !== undefined && !chain.includes(current.cause)) {
+        current = current.cause;
+        chain.push(current);
+    }
+    return chain;
+};
+const formatError = (e) => {
+    const chain = chainOf(e);
+    // A ContextError's message already describes the error it wraps.
+    let described = 0;
+    while (chain[described] instanceof ContextError && described < chain.length - 1) {
+        described++;
+    }
+    return {
+        summary: describeError(chain[0]),
+        causes: chain.slice(described + 1).map((c) => describeError(c)),
+        stacks: chain.map((c) => (c instanceof Error && c.stack !== undefined ? c.stack : String(c))),
+    };
+};
+const formatErrorLog = ({ summary, causes }) => [summary, ...causes.map((c) => `  caused by: ${c.replaceAll('\n', '\n    ')}`)].join('\n');
 
 
 /***/ }),
@@ -83199,16 +83280,6 @@ var index$1 = /*#__PURE__*/_mergeNamespaces({
 
 
 
-// Rethrowing the rejection as is would drop its class name (`HttpError: `)
-// from the message the failure log is built from.
-const wrapErrors = (fn) => async (...args) => {
-    try {
-        return await fn(...args);
-    }
-    catch (reason) {
-        throw new Error(String(reason));
-    }
-};
 const removeAtMark = (input) => input.replace(/^@/, '');
 const parseRepositoryName = (name) => {
     const [fullName = '', branch] = name.split('@');
@@ -83250,7 +83321,7 @@ var MergeResult;
     MergeResult["Prepared"] = "The pull request was set to auto-merge.";
     MergeResult["Merged"] = "The pull request was merged.";
 })(MergeResult || (MergeResult = {}));
-const createGitHubRepository = wrapErrors(async ({ octokit, name }) => {
+const createGitHubRepository = async ({ octokit, name }) => {
     const [owner, repoName, baseBranch] = parseRepositoryName(name);
     const defaults = {
         owner,
@@ -83346,7 +83417,7 @@ const createGitHubRepository = wrapErrors(async ({ octokit, name }) => {
     return {
         owner: defaults.owner,
         name: defaults.repo,
-        createBranch: wrapErrors(async (name) => {
+        createBranch: async (name) => {
             // get base branch
             const { data: base } = await octokit.rest.git.getRef({
                 ...defaults,
@@ -83377,14 +83448,14 @@ const createGitHubRepository = wrapErrors(async ({ octokit, name }) => {
                 name,
                 sha: ref.object.sha,
             };
-        }),
-        deleteBranch: wrapErrors(async (name) => {
+        },
+        deleteBranch: async (name) => {
             await octokit.rest.git.deleteRef({
                 ...defaults,
                 ref: `heads/${name}`,
             });
-        }),
-        commit: wrapErrors(async ({ parent, branch, files, deleteFiles, message, force, sign }) => {
+        },
+        commit: async ({ parent, branch, files, deleteFiles, message, force, sign }) => {
             // create tree
             const { data: tree } = await octokit.rest.git.createTree({
                 ...defaults,
@@ -83459,31 +83530,31 @@ const createGitHubRepository = wrapErrors(async ({ octokit, name }) => {
                 force,
             });
             return commit;
-        }),
-        compareCommits: wrapErrors(async (base, head) => {
+        },
+        compareCommits: async (base, head) => {
             const { data: diff } = await octokit.rest.repos.compareCommits({
                 ...defaults,
                 base,
                 head,
             });
             return diff.files;
-        }),
-        findExistingPullRequestByBranch: wrapErrors(async (branch) => {
+        },
+        findExistingPullRequestByBranch: async (branch) => {
             const { data: prs } = await octokit.rest.pulls.list({
                 ...defaults,
                 state: 'open',
                 head: `${defaults.owner}:${branch}`,
             });
             return prs[0] ?? null;
-        }),
-        closePullRequest: wrapErrors(async (number) => {
+        },
+        closePullRequest: async (number) => {
             await octokit.rest.pulls.update({
                 ...defaults,
                 pull_number: number,
                 state: 'closed',
             });
-        }),
-        createOrUpdatePullRequest: wrapErrors(async ({ title, body, number, branch }) => {
+        },
+        createOrUpdatePullRequest: async ({ title, body, number, branch }) => {
             if (number !== null && number !== undefined) {
                 const { data } = await octokit.rest.pulls.update({
                     ...defaults,
@@ -83504,8 +83575,8 @@ const createGitHubRepository = wrapErrors(async ({ octokit, name }) => {
                 });
                 return data;
             }
-        }),
-        mergePullRequest: wrapErrors(async ({ number, mode, strategy, commitHeadline, commitBody }) => {
+        },
+        mergePullRequest: async ({ number, mode, strategy, commitHeadline, commitBody }) => {
             // Get GraphQl version of PR, as REST version isn't as complete
             const gpr = await getGraphPullRequest(number);
             // Handle pre-merge checks
@@ -83537,15 +83608,15 @@ const createGitHubRepository = wrapErrors(async ({ octokit, name }) => {
                 await mergeGraphPullRequest(mergeInputs);
                 return MergeResult.Merged;
             }
-        }),
-        addPullRequestLabels: wrapErrors(async (number, labels) => {
+        },
+        addPullRequestLabels: async (number, labels) => {
             await octokit.rest.issues.addLabels({
                 ...defaults,
                 issue_number: number,
                 labels,
             });
-        }),
-        addPullRequestReviewers: wrapErrors(async (number, original) => {
+        },
+        addPullRequestReviewers: async (number, original) => {
             const [reviewers, team_reviewers] = original.reduce((acc, cur) => {
                 const match = cur.match(/^team:(.+)$/);
                 if (match !== null) {
@@ -83562,24 +83633,22 @@ const createGitHubRepository = wrapErrors(async ({ octokit, name }) => {
                 reviewers,
                 team_reviewers,
             });
-        }),
-        addPullRequestAssignees: wrapErrors(async (number, assignees) => {
+        },
+        addPullRequestAssignees: async (number, assignees) => {
             await octokit.rest.issues.addAssignees({
                 ...defaults,
                 issue_number: number,
                 assignees: assignees.map((a) => removeAtMark(a)),
             });
-        }),
+        },
     };
-});
+};
 const createGitHub = (inputs) => {
     const octokit = getOctokit(inputs.github_token, {
         baseUrl: inputs.github_api_url,
     });
     return {
-        // Returning createGitHubRepository directly would drop the second wrap,
-        // which is what makes initialization failures read `Error: HttpError: ...`.
-        initializeRepository: wrapErrors(async (name) => createGitHubRepository({ octokit, name })),
+        initializeRepository: (name) => createGitHubRepository({ octokit, name }),
     };
 };
 
@@ -83634,9 +83703,11 @@ __nccwpck_require__.a(module, async (__webpack_handle_async_dependencies__, __we
 /* harmony import */ var micromatch__WEBPACK_IMPORTED_MODULE_5___default = /*#__PURE__*/__nccwpck_require__.n(micromatch__WEBPACK_IMPORTED_MODULE_5__);
 /* harmony import */ var _config_js__WEBPACK_IMPORTED_MODULE_6__ = __nccwpck_require__(1968);
 /* harmony import */ var _constants_js__WEBPACK_IMPORTED_MODULE_7__ = __nccwpck_require__(1787);
-/* harmony import */ var _github_js__WEBPACK_IMPORTED_MODULE_8__ = __nccwpck_require__(1678);
-/* harmony import */ var _inputs_js__WEBPACK_IMPORTED_MODULE_9__ = __nccwpck_require__(9481);
-/* harmony import */ var _utils_js__WEBPACK_IMPORTED_MODULE_10__ = __nccwpck_require__(4370);
+/* harmony import */ var _errors_js__WEBPACK_IMPORTED_MODULE_8__ = __nccwpck_require__(1967);
+/* harmony import */ var _github_js__WEBPACK_IMPORTED_MODULE_9__ = __nccwpck_require__(1678);
+/* harmony import */ var _inputs_js__WEBPACK_IMPORTED_MODULE_10__ = __nccwpck_require__(9481);
+/* harmony import */ var _utils_js__WEBPACK_IMPORTED_MODULE_11__ = __nccwpck_require__(4370);
+
 
 
 
@@ -83650,16 +83721,25 @@ __nccwpck_require__.a(module, async (__webpack_handle_async_dependencies__, __we
 
 const json = (input) => JSON.stringify(input, null, '  ');
 const info = (key, value) => _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq(`${key.padStart(21)}: ${value}`);
-const errorMessage = (e) => (e instanceof Error ? e.message : String(e));
-const rethrow = (format) => (e) => {
-    throw new Error(format(errorMessage(e)));
+const rethrow = (context) => (e) => {
+    throw new _errors_js__WEBPACK_IMPORTED_MODULE_8__/* .ContextError */ .af(context, e);
+};
+// Logs a failure with its causes, and the stack of each error in the chain to
+// the debug log only. Returns the first line of the failure.
+const logFailure = (e, log, suffix = '') => {
+    const { summary, causes, stacks } = (0,_errors_js__WEBPACK_IMPORTED_MODULE_8__/* .formatError */ .Wk)(e);
+    log((0,_errors_js__WEBPACK_IMPORTED_MODULE_8__/* .formatErrorLog */ .U_)({ summary: `${summary}${suffix}`, causes }));
+    for (const [i, stack] of stacks.entries()) {
+        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(i === 0 ? stack : `caused by: ${stack}`);
+    }
+    return summary;
 };
 // Pause applied after a repository fails, before moving on to the next one.
 const FAILURE_PAUSE_MS = 10_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const run = async () => {
     const cwd = process.cwd();
-    const inputs = (0,_inputs_js__WEBPACK_IMPORTED_MODULE_9__/* .getInputs */ .G)();
+    const inputs = (0,_inputs_js__WEBPACK_IMPORTED_MODULE_10__/* .getInputs */ .G)();
     let sign = null;
     if (inputs.gpg_username !== null ||
         inputs.gpg_email !== null ||
@@ -83687,12 +83767,12 @@ const run = async () => {
         config = await (0,_config_js__WEBPACK_IMPORTED_MODULE_6__/* .loadConfig */ .Z9)(inputs.config_file);
     }
     catch (e) {
-        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`Load config error: ${inputs.config_file}#${errorMessage(e)}`);
+        logFailure(new _errors_js__WEBPACK_IMPORTED_MODULE_8__/* .ContextError */ .af(`Load config error: ${inputs.config_file}#`, e), _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1);
         return 1;
     }
     _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`config: ${json(config)}`);
     const settings = config.settings;
-    const github = (0,_github_js__WEBPACK_IMPORTED_MODULE_8__/* .createGitHub */ .C)(inputs);
+    const github = (0,_github_js__WEBPACK_IMPORTED_MODULE_9__/* .createGitHub */ .C)(inputs);
     const prUrls = new Set();
     const syncedFiles = new Set();
     // With `continue_on_failure`, repositories whose synchronization failed;
@@ -83700,7 +83780,7 @@ const run = async () => {
     const failures = [];
     for (const [i, entry] of config.patterns.entries()) {
         _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('	');
-        const cfg = (0,_utils_js__WEBPACK_IMPORTED_MODULE_10__/* .merge */ .h1)(_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .defaultEntryConfig */ .k5, (0,_utils_js__WEBPACK_IMPORTED_MODULE_10__/* .merge */ .h1)({
+        const cfg = (0,_utils_js__WEBPACK_IMPORTED_MODULE_11__/* .merge */ .h1)(_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .defaultEntryConfig */ .k5, (0,_utils_js__WEBPACK_IMPORTED_MODULE_11__/* .merge */ .h1)({
             commit: settings?.commit ?? {},
             branch: settings?.branch ?? {},
             pull_request: settings?.pull_request ?? {},
@@ -83761,12 +83841,12 @@ const run = async () => {
                 }));
             }
             catch (reason) {
-                throw new Error(`${id} - File resolve error: ${String(reason)}`);
+                throw new _errors_js__WEBPACK_IMPORTED_MODULE_8__/* .ContextError */ .af(`${id} - File resolve error: `, reason);
             }
         }));
         const failed = resolved.find((r) => r.status === 'rejected');
         if (failed !== undefined) {
-            _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(errorMessage(failed.reason));
+            logFailure(failed.reason, _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1);
             return 1;
         }
         const files = resolved.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
@@ -83797,12 +83877,10 @@ const run = async () => {
             _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('	');
             const id = `patterns.${i} ${name}`;
             const sync = async () => {
-                const repo = await github
-                    .initializeRepository(name)
-                    .catch(rethrow((m) => `${id} - Repository initializing error: ${m}`));
+                const repo = await github.initializeRepository(name).catch(rethrow(`${id} - Repository initializing error: `));
                 const branch = ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.branch.format, {
                     prefix: cfg.branch.prefix,
-                    repository: (0,_utils_js__WEBPACK_IMPORTED_MODULE_10__/* .convertValidBranchName */ .vH)(_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$),
+                    repository: (0,_utils_js__WEBPACK_IMPORTED_MODULE_11__/* .convertValidBranchName */ .vH)(_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$),
                     index: i,
                 });
                 info('Repository', name);
@@ -83810,7 +83888,7 @@ const run = async () => {
                 // Find existing PR
                 const existingPr = await repo
                     .findExistingPullRequestByBranch(branch)
-                    .catch(rethrow((m) => `${id} - Find existing pull request error: ${m}`));
+                    .catch(rethrow(`${id} - Find existing pull request error: `));
                 _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`existing pull request: ${json(existingPr)}`);
                 // Get parent SHA
                 let parent;
@@ -83824,7 +83902,7 @@ const run = async () => {
                     info('Existing Pull Request', existingPr.html_url);
                 }
                 else {
-                    const b = await repo.createBranch(branch).catch(rethrow((m) => `${id} - Create branch error: ${m}`));
+                    const b = await repo.createBranch(branch).catch(rethrow(`${id} - Create branch error: `));
                     parent = b.sha;
                 }
                 info('Branch SHA', parent);
@@ -83858,26 +83936,24 @@ const run = async () => {
                 })
                     .catch((e) => {
                     _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('If pushing to .github/workflows, make sure the github token has the "workflow" scope. See: https://github.com/wadackel/files-sync-action?tab=readme-ov-file#authentication');
-                    return rethrow((m) => `${id} - ${m}`)(e);
+                    return rethrow(`${id} - Commit error: `)(e);
                 });
                 _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`commit: ${json(commit)}`);
                 info('Commit SHA', commit.sha);
                 info('Commit', `"${commit.message}"`);
                 const diff = await repo
                     .compareCommits(existingPr !== null ? existingPr.base.sha : parent, commit.sha)
-                    .catch(rethrow((m) => `${id} - Compare commits error: ${m}`));
+                    .catch(rethrow(`${id} - Compare commits error: `));
                 _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`diff: ${json(diff)}`);
                 info('Changed Files', String(diff.length));
                 // If there are no differences, close any existing PR and delete the branch.
                 if (diff.length === 0) {
                     info('Status', 'Skipping — no changes detected.');
                     if (existingPr !== null) {
-                        await repo
-                            .closePullRequest(existingPr.number)
-                            .catch(rethrow((m) => `${id} - Close pull request error: ${m}`));
+                        await repo.closePullRequest(existingPr.number).catch(rethrow(`${id} - Close pull request error: `));
                         _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`${name}: #${existingPr.number} closed`);
                     }
-                    await repo.deleteBranch(branch).catch(rethrow((m) => `${id} - Delete branch error: ${m}`));
+                    await repo.deleteBranch(branch).catch(rethrow(`${id} - Delete branch error: `));
                     _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`${name}: branch "${branch}" deleted`);
                     return;
                 }
@@ -83913,14 +83989,14 @@ const run = async () => {
                     }),
                     branch,
                 })
-                    .catch(rethrow((m) => `${id} - Create(Update) pull request error: ${m}`));
+                    .catch(rethrow(`${id} - Create(Update) pull request error: `));
                 _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`pull request: ${json(pr)}`);
                 info('Pull Request', pr.html_url);
                 // Add labels
                 if (cfg.pull_request.labels.length > 0) {
                     await repo
                         .addPullRequestLabels(pr.number, cfg.pull_request.labels)
-                        .catch(rethrow((m) => `${id} - Add labels error: ${m}`));
+                        .catch(rethrow(`${id} - Add labels error: `));
                     info('Labels', cfg.pull_request.labels.join(', '));
                 }
                 else {
@@ -83930,7 +84006,7 @@ const run = async () => {
                 if (cfg.pull_request.reviewers.length > 0) {
                     await repo
                         .addPullRequestReviewers(pr.number, cfg.pull_request.reviewers)
-                        .catch(rethrow((m) => `${id} - Add reviewers error: ${m}`));
+                        .catch(rethrow(`${id} - Add reviewers error: `));
                     info('Reviewers', cfg.pull_request.reviewers.join(', '));
                 }
                 else {
@@ -83940,7 +84016,7 @@ const run = async () => {
                 if (cfg.pull_request.assignees.length > 0) {
                     await repo
                         .addPullRequestAssignees(pr.number, cfg.pull_request.assignees)
-                        .catch(rethrow((m) => `${id} - Add assignees error: ${m}`));
+                        .catch(rethrow(`${id} - Add assignees error: `));
                     info('Assignees', cfg.pull_request.assignees.join(', '));
                 }
                 else {
@@ -83966,7 +84042,7 @@ const run = async () => {
                             index: i,
                         });
                         // Merge commit specifically needs headline to be separate
-                        ({ headline: commitHeadline, body: commitBody } = (0,_utils_js__WEBPACK_IMPORTED_MODULE_10__/* .splitCommitMessage */ .TH)(message));
+                        ({ headline: commitHeadline, body: commitBody } = (0,_utils_js__WEBPACK_IMPORTED_MODULE_11__/* .splitCommitMessage */ .TH)(message));
                     }
                     // Run merge
                     const mergeRes = await repo
@@ -83977,10 +84053,10 @@ const run = async () => {
                         commitHeadline,
                         commitBody,
                     })
-                        .catch(rethrow((m) => `${id} - PR merge error: ${m}`));
+                        .catch(rethrow(`${id} - PR merge error: `));
                     info('Pull Request Merge', mergeRes);
-                    if (mergeRes === _github_js__WEBPACK_IMPORTED_MODULE_8__/* .MergeResult */ .Y.Merged && mergeCfg.delete_branch) {
-                        await repo.deleteBranch(branch).catch(rethrow((m) => `${id} - Delete branch error: ${m}`));
+                    if (mergeRes === _github_js__WEBPACK_IMPORTED_MODULE_9__/* .MergeResult */ .Y.Merged && mergeCfg.delete_branch) {
+                        await repo.deleteBranch(branch).catch(rethrow(`${id} - Delete branch error: `));
                         info('Branch Deleted', `${name}@${branch}`);
                     }
                 }
@@ -83995,12 +84071,11 @@ const run = async () => {
                 await sync();
             }
             catch (e) {
-                const message = errorMessage(e);
                 if (!continueOnFailure) {
-                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(message);
+                    logFailure(e, _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1);
                     return 1;
                 }
-                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .warning */ .$e(`${message} (will retry at the end of the run)`);
+                logFailure(e, _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .warning */ .$e, ' (will retry at the end of the run)');
                 info('Status', 'Failed — continuing with the next repository.');
                 failures.push({ id, sync });
                 await sleep(FAILURE_PAUSE_MS);
@@ -84018,10 +84093,9 @@ const run = async () => {
                 await sync();
             }
             catch (e) {
-                const message = errorMessage(e);
-                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .error */ .z3(message);
+                const summary = logFailure(e, _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .error */ .z3);
                 info('Status', 'Failed on retry.');
-                unrecovered.push(message);
+                unrecovered.push(summary);
             }
         }
     }
@@ -84038,7 +84112,7 @@ try {
     process.exit(code);
 }
 catch (e) {
-    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(e);
+    logFailure(e, _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1);
     process.exit(1);
 }
 

@@ -4,18 +4,6 @@ import * as openpgp from 'openpgp';
 import type { Inputs } from './inputs.js';
 import type { MergeMode, MergeStrategy } from './config.ts';
 
-// Rethrowing the rejection as is would drop its class name (`HttpError: `)
-// from the message the failure log is built from.
-const wrapErrors =
-  <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
-  async (...args: A): Promise<R> => {
-    try {
-      return await fn(...args);
-    } catch (reason) {
-      throw new Error(String(reason));
-    }
-  };
-
 const removeAtMark = (input: string) => input.replace(/^@/, '');
 
 const parseRepositoryName = (name: string): [owner: string, repo: string, branch: string | undefined] => {
@@ -187,24 +175,23 @@ type GraphPullRequestMergeInput = {
   pullRequestId: string;
 };
 
-const createGitHubRepository = wrapErrors(
-  async ({ octokit, name }: CreateGitHubRepositoryParams): Promise<GitHubRepository> => {
-    const [owner, repoName, baseBranch] = parseRepositoryName(name);
+const createGitHubRepository = async ({ octokit, name }: CreateGitHubRepositoryParams): Promise<GitHubRepository> => {
+  const [owner, repoName, baseBranch] = parseRepositoryName(name);
 
-    const defaults = {
-      owner,
-      repo: repoName,
-    };
+  const defaults = {
+    owner,
+    repo: repoName,
+  };
 
-    const { data: repo } = await octokit.rest.repos.get(defaults);
-    const targetBranch = baseBranch ?? repo.default_branch;
+  const { data: repo } = await octokit.rest.repos.get(defaults);
+  const targetBranch = baseBranch ?? repo.default_branch;
 
-    //--- MERGE SUPPORT START ---
-    const getGraphPullRequest = async (number: number): Promise<GraphPullRequest> => {
-      const {
-        repository: { pullRequest: pr },
-      } = await octokit.graphql<{ repository: { pullRequest: GraphPullRequest } }>(
-        `
+  //--- MERGE SUPPORT START ---
+  const getGraphPullRequest = async (number: number): Promise<GraphPullRequest> => {
+    const {
+      repository: { pullRequest: pr },
+    } = await octokit.graphql<{ repository: { pullRequest: GraphPullRequest } }>(
+      `
           query($owner: String!, $repo: String!, $number: Int!) {
             repository(owner: $owner, name: $repo) {
               pullRequest(number: $number) {
@@ -223,356 +210,355 @@ const createGitHubRepository = wrapErrors(
             }
           }
         `,
-        {
-          ...defaults,
-          number,
-        },
-      );
-      return pr;
-    };
+      {
+        ...defaults,
+        number,
+      },
+    );
+    return pr;
+  };
 
-    const coerceMergeMode = (mode: MergeMode, gpr: GraphPullRequest): MergeMode => {
-      // Must use auto for merge queue, unless bypassing
-      if (gpr.isMergeQueueEnabled && mode !== 'admin') return 'auto';
+  const coerceMergeMode = (mode: MergeMode, gpr: GraphPullRequest): MergeMode => {
+    // Must use auto for merge queue, unless bypassing
+    if (gpr.isMergeQueueEnabled && mode !== 'admin') return 'auto';
 
-      // Always immediate merge if possible
-      const status = gpr.mergeStateStatus;
-      if (status == 'CLEAN' || status == 'HAS_HOOKS' || status == 'UNSTABLE') return 'immediate';
+    // Always immediate merge if possible
+    const status = gpr.mergeStateStatus;
+    if (status == 'CLEAN' || status == 'HAS_HOOKS' || status == 'UNSTABLE') return 'immediate';
 
-      // Fall back to request
-      return mode;
-    };
+    // Fall back to request
+    return mode;
+  };
 
-    const disablePullRequestAutoMerge = async (id: string) => {
-      await octokit.graphql(
-        `
+  const disablePullRequestAutoMerge = async (id: string) => {
+    await octokit.graphql(
+      `
           mutation($id: ID!) {
             disablePullRequestAutoMerge(input: { pullRequestId: $id }) {
               clientMutationId
             }
           }
         `,
-        {
-          id,
-        },
-      );
-    };
+      {
+        id,
+      },
+    );
+  };
 
-    const canMergePr = (gpr: GraphPullRequest, mode: MergeMode): boolean => {
-      if (gpr.state !== 'OPEN') return false;
-      if (mode === 'auto') return true;
+  const canMergePr = (gpr: GraphPullRequest, mode: MergeMode): boolean => {
+    if (gpr.state !== 'OPEN') return false;
+    if (mode === 'auto') return true;
 
-      const blocked = gpr.mergeStateStatus === 'BLOCKED' && mode !== 'admin';
-      const behind = gpr.mergeStateStatus === 'BEHIND' && mode !== 'admin';
-      const dirty = gpr.mergeStateStatus === 'DIRTY';
+    const blocked = gpr.mergeStateStatus === 'BLOCKED' && mode !== 'admin';
+    const behind = gpr.mergeStateStatus === 'BEHIND' && mode !== 'admin';
+    const dirty = gpr.mergeStateStatus === 'DIRTY';
 
-      return !gpr.isDraft && !blocked && !behind && !dirty;
-    };
+    return !gpr.isDraft && !blocked && !behind && !dirty;
+  };
 
-    const enableGraphPullRequestAutoMerge = async (gprmi: GraphPullRequestMergeInput) => {
-      await octokit.graphql(
-        `
+  const enableGraphPullRequestAutoMerge = async (gprmi: GraphPullRequestMergeInput) => {
+    await octokit.graphql(
+      `
           mutation($input: EnablePullRequestAutoMergeInput!) {
             enablePullRequestAutoMerge(input: $input) {
               clientMutationId
             }
           }
         `,
-        {
-          input: {
-            ...gprmi,
-          },
+      {
+        input: {
+          ...gprmi,
         },
-      );
-    };
+      },
+    );
+  };
 
-    const mergeGraphPullRequest = async (gprmi: GraphPullRequestMergeInput) => {
-      await octokit.graphql(
-        `
+  const mergeGraphPullRequest = async (gprmi: GraphPullRequestMergeInput) => {
+    await octokit.graphql(
+      `
           mutation($input: MergePullRequestInput!) {
             mergePullRequest(input: $input) {
               clientMutationId
             }
           }
         `,
-        {
-          input: {
-            ...gprmi,
-          },
+      {
+        input: {
+          ...gprmi,
         },
-      );
-    };
-    //--- MERGE SUPPORT END ---
+      },
+    );
+  };
+  //--- MERGE SUPPORT END ---
 
-    return {
-      owner: defaults.owner,
-      name: defaults.repo,
+  return {
+    owner: defaults.owner,
+    name: defaults.repo,
 
-      createBranch: wrapErrors(async (name) => {
-        // get base branch
-        const { data: base } = await octokit.rest.git.getRef({
-          ...defaults,
-          ref: `heads/${targetBranch}`,
-        });
+    createBranch: async (name) => {
+      // get base branch
+      const { data: base } = await octokit.rest.git.getRef({
+        ...defaults,
+        ref: `heads/${targetBranch}`,
+      });
 
-        // update exisiting branch
-        const updated = await octokit.rest.git
-          .updateRef({
-            ...defaults,
-            ref: `heads/${name}`,
-            sha: base.object.sha,
-            force: true,
-          })
-          .then(
-            ({ data }) => data,
-            () => null,
-          );
-
-        if (updated !== null) {
-          return {
-            name,
-            sha: updated.object.sha,
-          };
-        }
-
-        // create branch
-        const { data: ref } = await octokit.rest.git.createRef({
-          ...defaults,
-          ref: `refs/heads/${name}`,
-          sha: base.object.sha,
-        });
-
-        return {
-          name,
-          sha: ref.object.sha,
-        };
-      }),
-
-      deleteBranch: wrapErrors(async (name) => {
-        await octokit.rest.git.deleteRef({
+      // update exisiting branch
+      const updated = await octokit.rest.git
+        .updateRef({
           ...defaults,
           ref: `heads/${name}`,
-        });
-      }),
+          sha: base.object.sha,
+          force: true,
+        })
+        .then(
+          ({ data }) => data,
+          () => null,
+        );
 
-      commit: wrapErrors(async ({ parent, branch, files, deleteFiles, message, force, sign }) => {
-        // create tree
-        const { data: tree } = await octokit.rest.git.createTree({
+      if (updated !== null) {
+        return {
+          name,
+          sha: updated.object.sha,
+        };
+      }
+
+      // create branch
+      const { data: ref } = await octokit.rest.git.createRef({
+        ...defaults,
+        ref: `refs/heads/${name}`,
+        sha: base.object.sha,
+      });
+
+      return {
+        name,
+        sha: ref.object.sha,
+      };
+    },
+
+    deleteBranch: async (name) => {
+      await octokit.rest.git.deleteRef({
+        ...defaults,
+        ref: `heads/${name}`,
+      });
+    },
+
+    commit: async ({ parent, branch, files, deleteFiles, message, force, sign }) => {
+      // create tree
+      const { data: tree } = await octokit.rest.git.createTree({
+        ...defaults,
+        base_tree: parent,
+        tree: files.map((file) => ({
+          mode: file.mode,
+          path: file.path,
+          content: file.content,
+        })),
+      });
+
+      let filesToDelete: CommitDeleteFile[] = [];
+      if (deleteFiles.length > 0) {
+        // If there are files or directories to delete, we need to ensure
+        // these files are actually present in the tree. If not present,
+        // they should be removed to avoid the following error:
+        // HttpError: GitRPC::BadObjectState
+
+        // Get the entire tree of the parent commit
+        const { data: originTree } = await octokit.rest.git.getTree({
           ...defaults,
-          base_tree: parent,
-          tree: files.map((file) => ({
-            mode: file.mode,
-            path: file.path,
-            content: file.content,
-          })),
+          recursive: 'true',
+          tree_sha: parent,
         });
-
-        let filesToDelete: CommitDeleteFile[] = [];
-        if (deleteFiles.length > 0) {
-          // If there are files or directories to delete, we need to ensure
-          // these files are actually present in the tree. If not present,
-          // they should be removed to avoid the following error:
-          // HttpError: GitRPC::BadObjectState
-
-          // Get the entire tree of the parent commit
-          const { data: originTree } = await octokit.rest.git.getTree({
-            ...defaults,
-            recursive: 'true',
-            tree_sha: parent,
-          });
-          if (originTree.truncated) {
-            core.info(
-              'The tree in the requested repository was truncated due to size. This may cause issues with the deletion of files.',
-            );
-            core.info(
-              'The limit for the tree array is 100,000 entries with a maximum size of 7 MB when using the recursive parameter. ',
-            );
-            core.info('See: https://docs.github.com/en/rest/git/trees?apiVersion=2022-11-28#get-a-tree');
-          }
-
-          core.debug(`Listing files present in the tree of the parent commit:`);
-          originTree.tree.map((treeFile) => {
-            core.debug(`Tree file: ${JSON.stringify(treeFile.path)}`);
-          });
-
-          filesToDelete = originTree.tree.reduce((acc: CommitDeleteFile[], treeFile) => {
-            const fileToDelete = deleteFiles.find((f) => f.path === treeFile.path);
-            if (fileToDelete !== undefined) {
-              core.info(`Delete: file: ${fileToDelete.path} is present and will be deleted`);
-              acc.push(fileToDelete);
-            }
-            return acc;
-          }, []);
+        if (originTree.truncated) {
+          core.info(
+            'The tree in the requested repository was truncated due to size. This may cause issues with the deletion of files.',
+          );
+          core.info(
+            'The limit for the tree array is 100,000 entries with a maximum size of 7 MB when using the recursive parameter. ',
+          );
+          core.info('See: https://docs.github.com/en/rest/git/trees?apiVersion=2022-11-28#get-a-tree');
         }
 
-        const updatedTreeItems = tree.tree.reduce((acc: CommitDeleteFile[], treeFile) => {
-          if (acc.length === 0) {
-            acc = [...filesToDelete];
-          }
-          const fileToDelete = filesToDelete.find((f) => f.path === treeFile.path);
-          if (fileToDelete === undefined) {
-            acc.push(treeFile as CommitDeleteFile);
+        core.debug(`Listing files present in the tree of the parent commit:`);
+        originTree.tree.map((treeFile) => {
+          core.debug(`Tree file: ${JSON.stringify(treeFile.path)}`);
+        });
+
+        filesToDelete = originTree.tree.reduce((acc: CommitDeleteFile[], treeFile) => {
+          const fileToDelete = deleteFiles.find((f) => f.path === treeFile.path);
+          if (fileToDelete !== undefined) {
+            core.info(`Delete: file: ${fileToDelete.path} is present and will be deleted`);
+            acc.push(fileToDelete);
           }
           return acc;
         }, []);
+      }
 
-        const { data: newTree } = await octokit.rest.git.createTree({
-          ...defaults,
-          base_tree: tree.sha,
-          tree: updatedTreeItems,
-        });
-
-        // commit
-        const { data: commit } = await octokit.rest.git.createCommit({
-          ...defaults,
-          tree: newTree.sha,
-          message,
-          parents: [parent],
-          ...(sign !== null ? await buildCommitSignature(sign, newTree.sha, parent, message) : {}),
-        });
-
-        if (sign !== null && commit.verification?.verified !== true) {
-          throw new Error(
-            `Commit signature verification failed: ${commit.verification?.reason ?? 'no verification result'}`,
-          );
+      const updatedTreeItems = tree.tree.reduce((acc: CommitDeleteFile[], treeFile) => {
+        if (acc.length === 0) {
+          acc = [...filesToDelete];
         }
-
-        // apply to branch
-        await octokit.rest.git.updateRef({
-          ...defaults,
-          ref: `heads/${branch}`,
-          sha: commit.sha,
-          force,
-        });
-
-        return commit;
-      }),
-
-      compareCommits: wrapErrors(async (base, head) => {
-        const { data: diff } = await octokit.rest.repos.compareCommits({
-          ...defaults,
-          base,
-          head,
-        });
-
-        return diff.files!;
-      }),
-
-      findExistingPullRequestByBranch: wrapErrors(async (branch) => {
-        const { data: prs } = await octokit.rest.pulls.list({
-          ...defaults,
-          state: 'open',
-          head: `${defaults.owner}:${branch}`,
-        });
-
-        return prs[0] ?? null;
-      }),
-
-      closePullRequest: wrapErrors(async (number) => {
-        await octokit.rest.pulls.update({
-          ...defaults,
-          pull_number: number,
-          state: 'closed',
-        });
-      }),
-
-      createOrUpdatePullRequest: wrapErrors(async ({ title, body, number, branch }) => {
-        if (number !== null && number !== undefined) {
-          const { data } = await octokit.rest.pulls.update({
-            ...defaults,
-            base: targetBranch,
-            pull_number: number,
-            title,
-            body,
-          });
-          return data;
-        } else {
-          const { data } = await octokit.rest.pulls.create({
-            ...defaults,
-            base: targetBranch,
-            head: branch,
-            title,
-            body,
-          });
-          return data;
+        const fileToDelete = filesToDelete.find((f) => f.path === treeFile.path);
+        if (fileToDelete === undefined) {
+          acc.push(treeFile as CommitDeleteFile);
         }
-      }),
+        return acc;
+      }, []);
 
-      mergePullRequest: wrapErrors(async ({ number, mode, strategy, commitHeadline, commitBody }) => {
-        // Get GraphQl version of PR, as REST version isn't as complete
-        const gpr = await getGraphPullRequest(number);
+      const { data: newTree } = await octokit.rest.git.createTree({
+        ...defaults,
+        base_tree: tree.sha,
+        tree: updatedTreeItems,
+      });
 
-        // Handle pre-merge checks
-        if (gpr.isInMergeQueue || gpr.merged) return MergeResult.AlreadyHandled;
+      // commit
+      const { data: commit } = await octokit.rest.git.createCommit({
+        ...defaults,
+        tree: newTree.sha,
+        message,
+        parents: [parent],
+        ...(sign !== null ? await buildCommitSignature(sign, newTree.sha, parent, message) : {}),
+      });
 
-        mode = coerceMergeMode(mode, gpr);
-        if (gpr.autoMergeRequest) {
-          if (mode === 'auto') {
-            return MergeResult.AlreadyHandled; // Already set to auto
-          } else {
-            await disablePullRequestAutoMerge(gpr.id);
-          }
-        }
-
-        if (!canMergePr(gpr, mode)) return MergeResult.Unmergeable;
-
-        // Merge/Setup auto-merge
-        const mergeInputs: GraphPullRequestMergeInput = {
-          ...(commitBody && { commitBody }),
-          ...(commitHeadline && { commitHeadline }),
-          mergeMethod: strategy.toUpperCase(),
-          pullRequestId: gpr.id,
-        };
-
-        if (mode == 'auto') {
-          await enableGraphPullRequestAutoMerge(mergeInputs);
-          return MergeResult.Prepared;
-        } else {
-          await mergeGraphPullRequest(mergeInputs);
-          return MergeResult.Merged;
-        }
-      }),
-
-      addPullRequestLabels: wrapErrors(async (number, labels) => {
-        await octokit.rest.issues.addLabels({
-          ...defaults,
-          issue_number: number,
-          labels,
-        });
-      }),
-
-      addPullRequestReviewers: wrapErrors(async (number, original) => {
-        const [reviewers, team_reviewers] = original.reduce<[string[], string[]]>(
-          (acc, cur) => {
-            const match = cur.match(/^team:(.+)$/);
-            if (match !== null) {
-              acc[1].push(removeAtMark(match[1]!));
-            } else {
-              acc[0].push(removeAtMark(cur));
-            }
-            return acc;
-          },
-          [[], []],
+      if (sign !== null && commit.verification?.verified !== true) {
+        throw new Error(
+          `Commit signature verification failed: ${commit.verification?.reason ?? 'no verification result'}`,
         );
+      }
 
-        await octokit.rest.pulls.requestReviewers({
+      // apply to branch
+      await octokit.rest.git.updateRef({
+        ...defaults,
+        ref: `heads/${branch}`,
+        sha: commit.sha,
+        force,
+      });
+
+      return commit;
+    },
+
+    compareCommits: async (base, head) => {
+      const { data: diff } = await octokit.rest.repos.compareCommits({
+        ...defaults,
+        base,
+        head,
+      });
+
+      return diff.files!;
+    },
+
+    findExistingPullRequestByBranch: async (branch) => {
+      const { data: prs } = await octokit.rest.pulls.list({
+        ...defaults,
+        state: 'open',
+        head: `${defaults.owner}:${branch}`,
+      });
+
+      return prs[0] ?? null;
+    },
+
+    closePullRequest: async (number) => {
+      await octokit.rest.pulls.update({
+        ...defaults,
+        pull_number: number,
+        state: 'closed',
+      });
+    },
+
+    createOrUpdatePullRequest: async ({ title, body, number, branch }) => {
+      if (number !== null && number !== undefined) {
+        const { data } = await octokit.rest.pulls.update({
           ...defaults,
+          base: targetBranch,
           pull_number: number,
-          reviewers,
-          team_reviewers,
+          title,
+          body,
         });
-      }),
-
-      addPullRequestAssignees: wrapErrors(async (number, assignees) => {
-        await octokit.rest.issues.addAssignees({
+        return data;
+      } else {
+        const { data } = await octokit.rest.pulls.create({
           ...defaults,
-          issue_number: number,
-          assignees: assignees.map((a) => removeAtMark(a)),
+          base: targetBranch,
+          head: branch,
+          title,
+          body,
         });
-      }),
-    };
-  },
-);
+        return data;
+      }
+    },
+
+    mergePullRequest: async ({ number, mode, strategy, commitHeadline, commitBody }) => {
+      // Get GraphQl version of PR, as REST version isn't as complete
+      const gpr = await getGraphPullRequest(number);
+
+      // Handle pre-merge checks
+      if (gpr.isInMergeQueue || gpr.merged) return MergeResult.AlreadyHandled;
+
+      mode = coerceMergeMode(mode, gpr);
+      if (gpr.autoMergeRequest) {
+        if (mode === 'auto') {
+          return MergeResult.AlreadyHandled; // Already set to auto
+        } else {
+          await disablePullRequestAutoMerge(gpr.id);
+        }
+      }
+
+      if (!canMergePr(gpr, mode)) return MergeResult.Unmergeable;
+
+      // Merge/Setup auto-merge
+      const mergeInputs: GraphPullRequestMergeInput = {
+        ...(commitBody && { commitBody }),
+        ...(commitHeadline && { commitHeadline }),
+        mergeMethod: strategy.toUpperCase(),
+        pullRequestId: gpr.id,
+      };
+
+      if (mode == 'auto') {
+        await enableGraphPullRequestAutoMerge(mergeInputs);
+        return MergeResult.Prepared;
+      } else {
+        await mergeGraphPullRequest(mergeInputs);
+        return MergeResult.Merged;
+      }
+    },
+
+    addPullRequestLabels: async (number, labels) => {
+      await octokit.rest.issues.addLabels({
+        ...defaults,
+        issue_number: number,
+        labels,
+      });
+    },
+
+    addPullRequestReviewers: async (number, original) => {
+      const [reviewers, team_reviewers] = original.reduce<[string[], string[]]>(
+        (acc, cur) => {
+          const match = cur.match(/^team:(.+)$/);
+          if (match !== null) {
+            acc[1].push(removeAtMark(match[1]!));
+          } else {
+            acc[0].push(removeAtMark(cur));
+          }
+          return acc;
+        },
+        [[], []],
+      );
+
+      await octokit.rest.pulls.requestReviewers({
+        ...defaults,
+        pull_number: number,
+        reviewers,
+        team_reviewers,
+      });
+    },
+
+    addPullRequestAssignees: async (number, assignees) => {
+      await octokit.rest.issues.addAssignees({
+        ...defaults,
+        issue_number: number,
+        assignees: assignees.map((a) => removeAtMark(a)),
+      });
+    },
+  };
+};
 
 export type GitHub = {
   initializeRepository: (name: string) => Promise<GitHubRepository>;
@@ -584,8 +570,6 @@ export const createGitHub = (inputs: Inputs): GitHub => {
   });
 
   return {
-    // Returning createGitHubRepository directly would drop the second wrap,
-    // which is what makes initialization failures read `Error: HttpError: ...`.
-    initializeRepository: wrapErrors(async (name) => createGitHubRepository({ octokit, name })),
+    initializeRepository: (name) => createGitHubRepository({ octokit, name }),
   };
 };

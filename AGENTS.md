@@ -102,7 +102,7 @@ The main execution flow:
 - **src/inputs.ts**: GitHub Actions input parsing and validation
 - **src/signing.ts**: `loadCommitSignature()` checks the `gpg_*` inputs at startup, masks the key and passphrase, and decrypts the key once; `buildCommitSignature()` signs each commit with it
 - **src/sync.ts**: `uniqueRepositories()` drops the repeated repositories of a pattern, `renderPatternTemplates()` renders a pattern's templates before any write (the PR body, which needs the changes, is compiled and checked there and rendered after the compare), and `checkSyncBranches()` rejects two targets that share a branch in one repository; `syncRepository()` synchronizes one repository through a `GitHubRepository`, and `createFailureControl()` stops the run at a failure or, with `continue_on_failure`, retries failed repositories once at the end
-- **src/resolve.ts**: `resolveFiles()` reads the files of one pattern: normalizes `from` and `to`, expands directories (following symbolic links and failing on a link cycle), applies `exclude` relative to `from`, rejects a `to` that cannot be a file in a Git tree, and renders templates
+- **src/resolve.ts**: `resolveFiles()` reads the files of one pattern: normalizes `from` and `to`, expands directories (following symbolic links and failing on a link cycle), applies `exclude` relative to `from`, rejects a `to` that cannot be a file in a Git tree, and renders templates. Of entries that share a `to` (a directory expansion included), the later in config order wins, with a warning
 - **src/tree.ts**: Compares files with a tree listing without writing: `gitBlobSha()`, `hasFiles()` and `hasSameOtherFiles()`
 - **src/errors.ts**: `ContextError` for adding context to an error, and `formatError` for the failure log
 - **src/log.ts**: Log helpers shared by `src/main.ts` and `src/sync.ts`, including `logFailure()`
@@ -184,7 +184,7 @@ Tests use Vitest. The test suite covers:
 
 - Utility functions (src/utils.test.ts)
 - Failure log formatting (src/errors.test.ts)
-- Resolving the files of a pattern against a temporary directory: `./` paths, `exclude`, symbolic links and their cycles, invalid `to` paths, files that are not valid UTF-8, template errors naming the file (src/resolve.test.ts)
+- Resolving the files of a pattern against a temporary directory: `./` paths, `exclude`, symbolic links and their cycles, invalid `to` paths, entries sharing a `to`, files that are not valid UTF-8, template errors naming the file (src/resolve.test.ts)
 - Checking the signing inputs and signing commits with generated keys (src/signing.test.ts)
 - Retrying requests and waiting out rate limits against a fake `fetch` (src/octokit.test.ts)
 - Rejecting a `github_api_url` that is not an http or https URL or holds credentials (src/github.test.ts)

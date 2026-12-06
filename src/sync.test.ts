@@ -221,6 +221,21 @@ test.each([
   expect(infoLog()).toMatchObject({ 'Existing Pull Request': existingPr.html_url, 'Branch SHA': parent });
 });
 
+test('with force: false, lists a file of an earlier run that the configuration no longer lists under its own path', async () => {
+  const repo = createRepo({
+    findExistingPullRequestByBranch: vi.fn(async () => existingPr),
+    compareCommits: vi.fn(async () => [
+      { status: 'added', filename: 'a.txt' },
+      { status: 'added', filename: 'dir/x.txt' },
+      { status: 'modified', filename: 'out/b.txt' },
+    ]),
+  });
+  await syncRepository(params(repo, { pull_request: { force: false } }));
+
+  const pr = vi.mocked(repo.createOrUpdatePullRequest).mock.calls[0]![0];
+  expect(pr.body).toContain('### Modified Files\n\n- `a.txt`\n- `dir/x.txt`\n- `shared/b.txt` to `out/b.txt`\n');
+});
+
 // The calls that write to the repository.
 const writesOf = (repo: GitHubRepository) => ({
   createBranch: repo.createBranch,

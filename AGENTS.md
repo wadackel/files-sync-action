@@ -98,24 +98,21 @@ The main execution flow:
 - **src/utils.ts**: Utility functions including `merge()` for deep merging configs, `convertValidBranchName()`, and `splitCommitMessage()`
 - **src/constants.ts**: Default configurations for commits, branches, PRs, and merge settings
 
-### Functional Programming Patterns
+### Async and Error Handling Patterns
 
-The codebase uses `fp-ts` extensively:
+The codebase uses plain `async`/`await`, and failures are thrown:
 
-- `TaskEither<E, A>` for async operations that can fail
-- `Either<E, A>` for synchronous operations that can fail
-- `pipe()` for composing operations
-- Error handling is explicit through the Either/TaskEither types
+- A function that can fail returns its value (a `Promise` of it when async) and throws an `Error` on failure; there is no result wrapper to unpack
+- The `GitHubRepository` methods in `src/github.ts` reject with an `Error` whose message keeps the class name of the original error (`HttpError: ...`)
+- To add context, the caller catches and throws a new `Error`; in `src/main.ts`, `.catch(rethrow(...))` builds the message the failure log shows
+- `run()` catches the failure of each repository's sync, then either fails the run or, with `continue_on_failure`, retries that repository at the end
 
 Example pattern:
 
 ```typescript
-const result = await someOperation()(); // TaskEither needs double invocation
-if (T.isLeft(result)) {
-  // Handle error: result.left
-} else {
-  // Handle success: result.right
-}
+const existingPr = await repo
+  .findExistingPullRequestByBranch(branch)
+  .catch(rethrow((m) => `${id} - Find existing pull request error: ${m}`));
 ```
 
 ### Configuration Inheritance

@@ -118,6 +118,7 @@ export type GitHubRepository = {
   getBaseBranch: () => Promise<Branch>;
   /** Moves the branch to the base branch's head, creating it when it does not exist. */
   createBranch: (name: string) => Promise<Branch>;
+  /** Deletes the branch. A branch that no longer exists counts as deleted. */
   deleteBranch: (name: string) => Promise<void>;
   /** Creates the tree of `parent` with the files written and deleted, and returns its SHA. */
   createTree: (params: GitHubRepositoryCreateTreeParams) => Promise<string>;
@@ -129,7 +130,17 @@ export type GitHubRepository = {
   compareCommits: (base: string, head: string) => Promise<CommitDiffEntry[]>;
   findExistingPullRequestByBranch: (branch: string) => Promise<PullRequest | null>;
   closePullRequest: (number: number) => Promise<void>;
+  /**
+   * Updates the pull request `number`, or without one opens a pull request
+   * for the branch. When opening it fails while an open pull request from the
+   * branch to the base exists, as after a create GitHub applied but answered
+   * with an error, returns that pull request.
+   */
   createOrUpdatePullRequest: (params: GitHubRepositoryCreateOrUpdatePullRequestParams) => Promise<PullRequest>;
+  /**
+   * Merges the pull request or sets it to auto-merge. A mutation that fails
+   * counts as done when the pull request, read again, shows its effect.
+   */
   mergePullRequest: (params: GitHubRepositoryMergePullRequestParams) => Promise<MergeResult>;
   addPullRequestLabels: (number: number, labels: string[]) => Promise<void>;
   addPullRequestReviewers: (number: number, reviewers: string[]) => Promise<void>;
@@ -282,6 +293,25 @@ export const createGitHubRepository = async ({
     return mode;
   };
 
+  // The request layer sends a mutation again after a 5xx response or a
+  // dropped connection, and when GitHub had applied it, the second one fails
+  // on its effect: a merge with "Pull Request is not mergeable". The pull
+  // request is read again rather than the message matched.
+  const mutateUnlessApplied = async (
+    number: number,
+    mutate: () => Promise<void>,
+    applied: (gpr: GraphPullRequest) => boolean,
+  ) => {
+    try {
+      await mutate();
+    } catch (e) {
+      const gpr = await getGraphPullRequest(number).catch(() => null);
+      if (gpr === null || !applied(gpr)) {
+        throw e;
+      }
+    }
+  };
+
   const disablePullRequestAutoMerge = async (id: string) => {
     await octokit.graphql(
       `
@@ -346,6 +376,26 @@ export const createGitHubRepository = async ({
   };
   //--- MERGE SUPPORT END ---
 
+  const findOpenPullRequest = async (branch: string, base?: string): Promise<PullRequest | null> => {
+    const { data: prs } = await octokit.rest.pulls.list({
+      ...defaults,
+      state: 'open',
+      head: `${defaults.owner}:${branch}`,
+      ...(base !== undefined ? { base } : {}),
+    });
+
+    return prs[0] ?? null;
+  };
+
+  // Read after a failed write of the ref, since GitHub's message for a
+  // missing ref is not a documented contract. A failed read leaves it unknown.
+  // The base branch was read already, so a 404 is not an unreadable repository.
+  const isBranchMissing = (name: string): Promise<boolean> =>
+    octokit.rest.git.getRef({ ...defaults, ref: `heads/${name}` }).then(
+      () => false,
+      (e: unknown) => isHttpError(e) && e.status === 404,
+    );
+
   const getBaseBranch = async (): Promise<Branch> => {
     const { data: base } = await octokit.rest.git.getRef({
       ...defaults,
@@ -362,45 +412,52 @@ export const createGitHubRepository = async ({
 
     createBranch: async (name) => {
       const base = await getBaseBranch();
-
-      // update exisiting branch
-      const updated = await octokit.rest.git
-        .updateRef({
+      const moveRef = async (): Promise<Branch> => {
+        const { data } = await octokit.rest.git.updateRef({
           ...defaults,
           ref: `heads/${name}`,
           sha: base.sha,
           force: true,
-        })
-        .then(
-          ({ data }) => data,
-          () => null,
-        );
+        });
+        return { name, sha: data.object.sha };
+      };
 
-      if (updated !== null) {
-        return {
-          name,
-          sha: updated.object.sha,
-        };
+      try {
+        return await moveRef();
+      } catch (e) {
+        if (!(await isBranchMissing(name))) {
+          throw e;
+        }
       }
 
-      // create branch
-      const { data: ref } = await octokit.rest.git.createRef({
-        ...defaults,
-        ref: `refs/heads/${name}`,
-        sha: base.sha,
-      });
-
-      return {
-        name,
-        sha: ref.object.sha,
-      };
+      try {
+        const { data: ref } = await octokit.rest.git.createRef({
+          ...defaults,
+          ref: `refs/heads/${name}`,
+          sha: base.sha,
+        });
+        return { name, sha: ref.object.sha };
+      } catch (e) {
+        // A create GitHub applied before its response was lost is sent again
+        // and fails with "Reference already exists", so the ref that now
+        // exists is moved instead.
+        return await moveRef().catch(() => {
+          throw e;
+        });
+      }
     },
 
     deleteBranch: async (name) => {
-      await octokit.rest.git.deleteRef({
-        ...defaults,
-        ref: `heads/${name}`,
-      });
+      await octokit.rest.git
+        .deleteRef({
+          ...defaults,
+          ref: `heads/${name}`,
+        })
+        .catch(async (e: unknown) => {
+          if (!(await isBranchMissing(name))) {
+            throw e;
+          }
+        });
     },
 
     createTree: async ({ parent, files, deleteFiles }) => {
@@ -547,15 +604,7 @@ export const createGitHubRepository = async ({
       return diff.files!;
     },
 
-    findExistingPullRequestByBranch: async (branch) => {
-      const { data: prs } = await octokit.rest.pulls.list({
-        ...defaults,
-        state: 'open',
-        head: `${defaults.owner}:${branch}`,
-      });
-
-      return prs[0] ?? null;
-    },
+    findExistingPullRequestByBranch: findOpenPullRequest,
 
     closePullRequest: async (number) => {
       await octokit.rest.pulls.update({
@@ -575,7 +624,8 @@ export const createGitHubRepository = async ({
           body,
         });
         return data;
-      } else {
+      }
+      try {
         const { data } = await octokit.rest.pulls.create({
           ...defaults,
           base: targetBranch,
@@ -584,6 +634,15 @@ export const createGitHubRepository = async ({
           body,
         });
         return data;
+      } catch (e) {
+        // A create GitHub applied before its response was lost or cut short
+        // is sent again and fails with "A pull request already exists". Only
+        // one against the base is taken: anyone may open one from the branch.
+        const created = await findOpenPullRequest(branch, targetBranch).catch(() => null);
+        if (created === null) {
+          throw e;
+        }
+        return created;
       }
     },
 
@@ -610,7 +669,11 @@ export const createGitHubRepository = async ({
         if (mode === 'auto' && same) {
           return MergeResult.AlreadyHandled;
         }
-        await disablePullRequestAutoMerge(gpr.id);
+        await mutateUnlessApplied(
+          number,
+          () => disablePullRequestAutoMerge(gpr.id),
+          (read) => !read.autoMergeRequest,
+        );
       }
 
       if (!canMergePr(gpr, mode)) return MergeResult.Unmergeable;
@@ -624,10 +687,18 @@ export const createGitHubRepository = async ({
       };
 
       if (mode == 'auto') {
-        await enableGraphPullRequestAutoMerge(mergeInputs);
+        await mutateUnlessApplied(
+          number,
+          () => enableGraphPullRequestAutoMerge(mergeInputs),
+          (read) => !!read.autoMergeRequest || read.isInMergeQueue || read.merged,
+        );
         return MergeResult.Prepared;
       } else {
-        await mergeGraphPullRequest(mergeInputs);
+        await mutateUnlessApplied(
+          number,
+          () => mergeGraphPullRequest(mergeInputs),
+          (read) => read.merged,
+        );
         return MergeResult.Merged;
       }
     },

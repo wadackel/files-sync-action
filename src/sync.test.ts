@@ -595,6 +595,7 @@ test('without a pull request, commits onto a base branch whose commit has the em
       [422, { message: 'Reference does not exist' }],
       [200, { object: { sha: 'commit-sha' } }],
     ],
+    [`GET ${R}/git/ref/heads/${BRANCH}`]: [notFound],
     [`POST ${R}/git/refs`]: [[201, { object: { sha: 'main-sha' } }]],
     [`POST ${R}/git/trees`]: [[201, { sha: 'new-tree', tree: [] }]],
     [`POST ${R}/git/commits`]: [[201, { sha: 'commit-sha', message: 'm' }]],

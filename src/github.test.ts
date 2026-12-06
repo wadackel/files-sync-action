@@ -1,5 +1,6 @@
 import { getOctokit } from '@actions/github';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
+import { formatError, formatErrorLog } from './errors.js';
 import {
   createGitHub,
   createGitHubRepository,
@@ -7,7 +8,10 @@ import {
   type GitHubRepositoryMergePullRequestParams,
 } from './github.js';
 import type { Inputs } from './inputs.js';
+import { createOctokit } from './octokit.js';
 import { splitCommitMessage } from './utils.js';
+
+vi.mock('@actions/core');
 
 const inputsWith = (githubApiUrl: string): Inputs => ({
   github_token: 'token',
@@ -295,4 +299,376 @@ test('keeps an auto-merge request with another merge method when the repository 
 
   expect(result).toBe(MergeResult.AlreadyHandled);
   expect(fake.mutations).toEqual([]);
+});
+
+// How a faulty request is answered: after applying it, with a 502, a dropped
+// connection or a response cut short; or, without applying it, with a 201
+// response cut short or with the given status and message.
+type Fault =
+  | 'applied-then-502'
+  | 'applied-then-dropped'
+  | 'applied-then-cut-short'
+  | 'cut-short'
+  | [status: number, message: string];
+
+type FakePullRequest = {
+  number: number;
+  head: string;
+  base?: string;
+  state: 'OPEN' | 'MERGED';
+  autoMerge: string | null;
+};
+
+// The fields of the request bodies the fake reads.
+type RequestBody = {
+  sha?: string;
+  ref?: string;
+  head?: string;
+  base?: string;
+  query?: string;
+  variables?: { number?: number; id?: string; input?: { pullRequestId?: string; mergeMethod?: string } };
+};
+
+// A repository from `createGitHubRepository`, through the request layer of
+// `createOctokit` with its retries, over a fake GitHub API that keeps refs and
+// pull requests. A request whose "METHOD path" (or "POST graphql:<mutation>")
+// has faults left takes the next one.
+const statefulRepository = async ({
+  refs = {},
+  pulls = [],
+  faults = {},
+}: {
+  refs?: Record<string, string>;
+  pulls?: FakePullRequest[];
+  faults?: Record<string, Fault[]>;
+}) => {
+  const state = { refs: new Map(Object.entries({ main: 'base-sha', ...refs })), pulls: [...pulls] };
+  const requests: string[] = [];
+  const json = (status: number, body: unknown) =>
+    new Response(status === 204 ? null : JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+    });
+  const failure = (status: number, message: string) => json(status, { message });
+  const prJson = (pr: FakePullRequest) => ({
+    number: pr.number,
+    base: { sha: 'base-sha' },
+    head: { sha: state.refs.get(pr.head) ?? 'gone' },
+    html_url: `https://github.com/owner/repo/pull/${pr.number}`,
+  });
+  const gpr = (pr: FakePullRequest) => ({
+    id: `PR_${pr.number}`,
+    isInMergeQueue: false,
+    isMergeQueueEnabled: false,
+    isDraft: false,
+    state: pr.state,
+    mergeStateStatus: pr.autoMerge === null ? 'CLEAN' : 'BLOCKED',
+    merged: pr.state === 'MERGED',
+    headRefName: pr.head,
+    autoMergeRequest:
+      pr.autoMerge === null ? null : { mergeMethod: pr.autoMerge, commitHeadline: null, commitBody: null },
+  });
+
+  const apply = (method: string, path: string, search: URLSearchParams, body: RequestBody): Response => {
+    const R = '/repos/owner/repo';
+    let m: RegExpExecArray | null;
+    if (method === 'GET' && path === R) return json(200, { default_branch: 'main' });
+    if (method === 'GET' && (m = /^\/repos\/owner\/repo\/git\/ref\/heads\/(.+)$/.exec(path))) {
+      const sha = state.refs.get(m[1]!);
+      return sha === undefined ? failure(404, 'Not Found') : json(200, { object: { sha } });
+    }
+    if (method === 'PATCH' && (m = /^\/repos\/owner\/repo\/git\/refs\/heads\/(.+)$/.exec(path))) {
+      if (!state.refs.has(m[1]!)) return failure(422, 'Reference does not exist');
+      state.refs.set(m[1]!, body.sha!);
+      return json(200, { object: { sha: body.sha } });
+    }
+    if (method === 'POST' && path === `${R}/git/refs`) {
+      const name = String(body.ref).replace(/^refs\/heads\//, '');
+      if (state.refs.has(name)) return failure(422, 'Reference already exists');
+      state.refs.set(name, body.sha!);
+      return json(201, { object: { sha: body.sha } });
+    }
+    if (method === 'DELETE' && (m = /^\/repos\/owner\/repo\/git\/refs\/heads\/(.+)$/.exec(path))) {
+      if (!state.refs.delete(m[1]!)) return failure(422, 'Reference does not exist');
+      return json(204, null);
+    }
+    if (method === 'GET' && path === `${R}/pulls`) {
+      const base = search.get('base');
+      const open = state.pulls.filter((pr) => pr.state === 'OPEN' && (base === null || (pr.base ?? 'main') === base));
+      return json(200, open.map(prJson));
+    }
+    if (method === 'POST' && path === `${R}/pulls`) {
+      if (state.pulls.some((pr) => pr.head === body.head && (pr.base ?? 'main') === body.base && pr.state === 'OPEN')) {
+        return json(422, {
+          message: 'Validation Failed',
+          errors: [{ message: `A pull request already exists for owner:${body.head}.` }],
+        });
+      }
+      const pr: FakePullRequest = {
+        number: state.pulls.length + 1,
+        head: body.head!,
+        base: body.base!,
+        state: 'OPEN',
+        autoMerge: null,
+      };
+      state.pulls.push(pr);
+      return json(201, prJson(pr));
+    }
+    if (method === 'POST' && path === '/graphql') {
+      const query = body.query ?? '';
+      const variables = body.variables ?? {};
+      if (/^\s*query\b/.test(query)) {
+        return json(200, { data: { repository: { pullRequest: gpr(state.pulls[variables.number! - 1]!) } } });
+      }
+      const id = variables.input?.pullRequestId ?? variables.id;
+      const pr = state.pulls.find((p) => `PR_${p.number}` === id)!;
+      const error = (message: string) => json(200, { data: null, errors: [{ message }] });
+      if (query.includes('mergePullRequest(')) {
+        if (pr.state !== 'OPEN') return error('Pull Request is not mergeable');
+        pr.state = 'MERGED';
+      } else if (query.includes('enablePullRequestAutoMerge(')) {
+        if (pr.autoMerge !== null) return error('Pull request auto merge is already enabled');
+        pr.autoMerge = variables.input!.mergeMethod!;
+      } else {
+        if (pr.autoMerge === null) return error('Pull request auto merge is not enabled');
+        pr.autoMerge = null;
+      }
+      return json(200, { data: {} });
+    }
+    return failure(501, `no route: ${method} ${path}`);
+  };
+
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const method = init?.method ?? 'GET';
+    const path = decodeURIComponent(url.pathname);
+    const body: RequestBody = init?.body ? (JSON.parse(init.body as string) as RequestBody) : {};
+    const mutation = /mutation[^{]*\{\s*(\w+)/.exec(body.query ?? '')?.[1];
+    const key = mutation !== undefined ? `POST graphql:${mutation}` : `${method} ${path}`;
+    requests.push(key);
+    const fault = faults[key]?.shift();
+    const cutShort = (status: number) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"numb'));
+            controller.error(new TypeError('terminated'));
+          },
+        }),
+        { status, headers: { 'content-type': 'application/json; charset=utf-8' } },
+      );
+    if (Array.isArray(fault)) return failure(...fault);
+    if (fault === 'cut-short') return cutShort(201);
+    const response = apply(method, path, url.searchParams, body);
+    if (fault === 'applied-then-502') return failure(502, 'Bad Gateway');
+    if (fault === 'applied-then-dropped') {
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error('other side closed'), { name: 'SocketError' }),
+      });
+    }
+    if (fault === 'applied-then-cut-short') return cutShort(response.status);
+    return response;
+  };
+  const sleep = async () => {};
+  const octokit = createOctokit({ token: 'token', baseUrl: 'https://api.github.test', fetch, sleep });
+  const repo = await createGitHubRepository({ octokit, name: 'owner/repo', sleep });
+  const writes = () => requests.filter((r) => !r.startsWith('GET ') && !r.startsWith('POST /graphql'));
+  return { repo, state, requests, writes };
+};
+
+const rejectionOf = async (promise: Promise<unknown>): Promise<string> => {
+  try {
+    await promise;
+  } catch (e) {
+    return formatErrorLog(formatError(e));
+  }
+  throw new Error('expected a rejection');
+};
+
+const BRANCH = 'files-sync/branch';
+const REF = `/repos/owner/repo/git/refs/heads/${BRANCH}`;
+
+test('moves an existing branch to the base', async () => {
+  const fake = await statefulRepository({ refs: { [BRANCH]: 'old-sha' } });
+
+  expect(await fake.repo.createBranch(BRANCH)).toEqual({ name: BRANCH, sha: 'base-sha' });
+  expect(fake.writes()).toEqual([`PATCH ${REF}`]);
+});
+
+test('creates a branch that does not exist', async () => {
+  const fake = await statefulRepository({});
+
+  expect(await fake.repo.createBranch(BRANCH)).toEqual({ name: BRANCH, sha: 'base-sha' });
+  expect(fake.writes()).toEqual([`PATCH ${REF}`, 'POST /repos/owner/repo/git/refs']);
+  expect(fake.state.refs.get(BRANCH)).toBe('base-sha');
+});
+
+test.each([
+  ['a 500 response that lasts through the retries', 500, 'Server Error', 4],
+  ['a 403 response', 403, 'Resource not accessible by integration', 1],
+  ['a 422 response', 422, 'Object does not exist', 1],
+])(
+  'rejects with the failed update of an existing branch, after %s, without creating it',
+  async (_, status, message, attempts) => {
+    const fake = await statefulRepository({
+      refs: { [BRANCH]: 'old-sha' },
+      faults: { [`PATCH ${REF}`]: Array.from({ length: attempts }, (): Fault => [status, message]) },
+    });
+
+    expect(await rejectionOf(fake.repo.createBranch(BRANCH))).toBe(`HttpError: ${message} (${status} PATCH ${REF})`);
+    expect(fake.writes()).toEqual(Array.from({ length: attempts }, () => `PATCH ${REF}`));
+  },
+);
+
+test('creates a branch whose update fails with any message when it does not exist', async () => {
+  const fake = await statefulRepository({
+    faults: { [`PATCH ${REF}`]: [[422, 'Ref not found']] },
+  });
+
+  expect(await fake.repo.createBranch(BRANCH)).toEqual({ name: BRANCH, sha: 'base-sha' });
+  expect(fake.state.refs.get(BRANCH)).toBe('base-sha');
+});
+
+test('takes a branch whose create GitHub applied before the connection dropped as created', async () => {
+  const fake = await statefulRepository({
+    faults: { 'POST /repos/owner/repo/git/refs': ['applied-then-dropped'] },
+  });
+
+  expect(await fake.repo.createBranch(BRANCH)).toEqual({ name: BRANCH, sha: 'base-sha' });
+  expect(fake.writes()).toEqual([
+    `PATCH ${REF}`,
+    'POST /repos/owner/repo/git/refs',
+    'POST /repos/owner/repo/git/refs',
+    `PATCH ${REF}`,
+  ]);
+});
+
+test('rejects with the failed create of a branch that still does not exist', async () => {
+  const fake = await statefulRepository({
+    faults: { 'POST /repos/owner/repo/git/refs': [[403, 'Resource not accessible by integration']] },
+  });
+
+  expect(await rejectionOf(fake.repo.createBranch(BRANCH))).toBe(
+    'HttpError: Resource not accessible by integration (403 POST /repos/owner/repo/git/refs)',
+  );
+});
+
+test('takes a branch whose delete GitHub applied before a 502 response as deleted', async () => {
+  const fake = await statefulRepository({
+    refs: { [BRANCH]: 'head-sha' },
+    faults: { [`DELETE ${REF}`]: ['applied-then-502'] },
+  });
+
+  await fake.repo.deleteBranch(BRANCH);
+
+  expect(fake.writes()).toEqual([`DELETE ${REF}`, `DELETE ${REF}`]);
+  expect(fake.state.refs.has(BRANCH)).toBe(false);
+});
+
+test('rejects with a failed delete of a branch', async () => {
+  const fake = await statefulRepository({
+    refs: { [BRANCH]: 'head-sha' },
+    faults: { [`DELETE ${REF}`]: [[403, 'Resource not accessible by integration']] },
+  });
+
+  expect(await rejectionOf(fake.repo.deleteBranch(BRANCH))).toBe(
+    `HttpError: Resource not accessible by integration (403 DELETE ${REF})`,
+  );
+});
+
+const openPullRequest = { title: 'Sync', body: 'body', number: null, branch: BRANCH };
+
+test.each([
+  // The retry gets a 422.
+  ['a 502 response', ['applied-then-502'] as Fault[], 2],
+  // The retries run out and the request layer rejects with a plain Error.
+  [
+    'responses cut short through the retries',
+    ['applied-then-cut-short', 'cut-short', 'cut-short', 'cut-short'] as Fault[],
+    4,
+  ],
+])('returns the pull request whose create GitHub applied before %s', async (_, faults, posts) => {
+  const fake = await statefulRepository({
+    refs: { [BRANCH]: 'head-sha' },
+    faults: { 'POST /repos/owner/repo/pulls': faults },
+  });
+
+  const pr = await fake.repo.createOrUpdatePullRequest(openPullRequest);
+
+  expect(pr.html_url).toBe('https://github.com/owner/repo/pull/1');
+  expect(fake.state.pulls).toHaveLength(1);
+  expect(fake.writes().filter((r) => r === 'POST /repos/owner/repo/pulls')).toHaveLength(posts);
+});
+
+test('does not take an open pull request from the branch to another base for the one it failed to open', async () => {
+  const fake = await statefulRepository({
+    refs: { [BRANCH]: 'head-sha' },
+    pulls: [{ number: 1, head: BRANCH, base: 'release', state: 'OPEN', autoMerge: null }],
+    faults: {
+      'POST /repos/owner/repo/pulls': [
+        [502, 'Bad Gateway'],
+        [502, 'Bad Gateway'],
+        [502, 'Bad Gateway'],
+        [502, 'Bad Gateway'],
+      ],
+    },
+  });
+
+  expect(await rejectionOf(fake.repo.createOrUpdatePullRequest(openPullRequest))).toBe(
+    'HttpError: Bad Gateway (502 POST /repos/owner/repo/pulls)',
+  );
+});
+
+test('rejects with the failed create of a pull request when none is open for the branch', async () => {
+  const fake = await statefulRepository({
+    refs: { [BRANCH]: 'head-sha' },
+    faults: { 'POST /repos/owner/repo/pulls': [[422, 'No commits between main and files-sync/branch']] },
+  });
+
+  expect(await rejectionOf(fake.repo.createOrUpdatePullRequest(openPullRequest))).toBe(
+    'HttpError: No commits between main and files-sync/branch (422 POST /repos/owner/repo/pulls)',
+  );
+});
+
+const openPull: FakePullRequest = { number: 1, head: BRANCH, state: 'OPEN', autoMerge: null };
+
+test.each(['applied-then-502', 'applied-then-dropped'] as const)(
+  'reports a pull request whose merge was answered as %s as merged',
+  async (fault) => {
+    const fake = await statefulRepository({
+      refs: { [BRANCH]: 'head-sha' },
+      pulls: [{ ...openPull }],
+      faults: { 'POST graphql:mergePullRequest': [fault] },
+    });
+
+    expect(await fake.repo.mergePullRequest(merge({ mode: 'immediate' }))).toBe(MergeResult.Merged);
+    expect(fake.requests.filter((r) => r === 'POST graphql:mergePullRequest')).toHaveLength(2);
+    expect(fake.state.pulls[0]!.state).toBe('MERGED');
+  },
+);
+
+test('rejects with a failed merge of a pull request that is still open', async () => {
+  const fake = await statefulRepository({
+    refs: { [BRANCH]: 'head-sha' },
+    pulls: [{ ...openPull }],
+    faults: { 'POST graphql:mergePullRequest': [[403, 'Resource not accessible by integration']] },
+  });
+
+  expect(await rejectionOf(fake.repo.mergePullRequest(merge({ mode: 'immediate' })))).toBe(
+    'HttpError: Resource not accessible by integration (403 POST /graphql)',
+  );
+});
+
+test('replaces an auto-merge request whose disable and enable GitHub applied before a 502 response', async () => {
+  const fake = await statefulRepository({
+    refs: { [BRANCH]: 'head-sha' },
+    pulls: [{ ...openPull, autoMerge: 'MERGE' }],
+    faults: {
+      'POST graphql:disablePullRequestAutoMerge': ['applied-then-502'],
+      'POST graphql:enablePullRequestAutoMerge': ['applied-then-502'],
+    },
+  });
+
+  expect(await fake.repo.mergePullRequest(merge({ strategy: 'squash' }))).toBe(MergeResult.Prepared);
+  expect(fake.state.pulls[0]!.autoMerge).toBe('SQUASH');
 });

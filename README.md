@@ -158,7 +158,7 @@ Before it touches any repository, the action reads the key, decrypts it, and sig
 - only some of `gpg_username`, `gpg_email` and `gpg_private_key` are set, or only `gpg_passphrase` is;
 - `gpg_private_key` is not an ASCII-armored private key, or the key cannot sign, for example because it has expired;
 - the key is encrypted and `gpg_passphrase` is missing or does not decrypt it;
-- `gpg_email` is not one of the emails of the key.
+- `gpg_email` is not the email of any user ID on the key, compared without regard to case.
 
 A `gpg_passphrase` given for a key that is not encrypted is ignored with a warning. The sync of a repository still fails if GitHub cannot verify the signature of a commit the action just created.
 

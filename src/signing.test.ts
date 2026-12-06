@@ -177,6 +177,39 @@ test('fails naming "gpg_private_key" on a key that cannot sign', async () => {
   expect(String(error)).toBe('The key in "gpg_private_key" cannot sign.');
 });
 
+test('decrypts a key that encrypts only its signing subkey', async () => {
+  const { privateKey: key } = await openpgp.generateKey({
+    type: 'ecc',
+    curve: 'ed25519Legacy',
+    userIDs,
+    subkeys: [{}, { sign: true }],
+    format: 'object',
+  });
+  await (key.subkeys[1]!.keyPacket as openpgp.SecretSubkeyPacket).encrypt('secret');
+  const armored = key.armor();
+
+  const sign = await loadCommitSignature(inputs({ gpg_private_key: armored, gpg_passphrase: 'secret' }));
+  expect(sign).not.toBeNull();
+  expect(core.warning).not.toHaveBeenCalled();
+
+  const error = await failure(inputs({ gpg_private_key: armored }));
+  expect(String(error)).toBe('The key in "gpg_private_key" is encrypted: set its passphrase in "gpg_passphrase".');
+});
+
+test.each([{ passphrase: null }, { passphrase: 'secret' }])(
+  'fails naming "gpg_private_key" on a key without secret material (passphrase: $passphrase)',
+  async ({ passphrase }) => {
+    const key = await openpgp.readPrivateKey({ armoredKey: plainKey });
+    for (const { keyPacket } of key.getKeys()) {
+      (keyPacket as openpgp.SecretKeyPacket).makeDummy();
+    }
+
+    const error = await failure(inputs({ gpg_private_key: key.armor(), gpg_passphrase: passphrase }));
+
+    expect(String(error)).toBe('The key in "gpg_private_key" cannot sign.');
+  },
+);
+
 test('fails naming "gpg_private_key" on a key whose secret material does not match its public part', async () => {
   // With RSA, a changed private exponent still signs; only verifying the signature shows it.
   const { privateKey: key } = await openpgp.generateKey({ type: 'rsa', rsaBits: 2048, userIDs, format: 'object' });
@@ -203,10 +236,10 @@ test('accepts a "gpg_email" that differs from a key email only in case', async (
   expect(sign).toMatchObject({ email: 'bot.second@example.com' });
 });
 
-test('fails naming "gpg_email" when its user ID on the key is revoked', async () => {
-  const error = await failure(inputs({ gpg_private_key: revokedUserIDKey, gpg_email: 'Bot.Second@Example.com' }));
-
-  expect(String(error)).toBe(
-    '"gpg_email" (Bot.Second@Example.com) is not one of the emails of the key in "gpg_private_key": bot@example.com.',
+test('accepts a "gpg_email" whose user ID on the key is revoked, leaving the verdict to GitHub', async () => {
+  const sign = await loadCommitSignature(
+    inputs({ gpg_private_key: revokedUserIDKey, gpg_email: 'Bot.Second@Example.com' }),
   );
+
+  expect(sign).toMatchObject({ email: 'Bot.Second@Example.com' });
 });

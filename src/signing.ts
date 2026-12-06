@@ -68,17 +68,33 @@ export const loadCommitSignature = async (inputs: SigningInputs): Promise<Commit
     throw new SigningInputError('"gpg_private_key" is not an ASCII-armored OpenPGP private key.', { cause: e });
   }
 
-  // isDecrypted is true when any of the key's secret packets is decrypted.
-  if (!privateKey.isDecrypted()) {
+  // Decided per packet, not with PrivateKey.isDecrypted or openpgp.decryptKey:
+  // a key may encrypt only some of its subkeys, and a GNU dummy or smart-card
+  // stub has no secret material at all, which isDecrypted reports as encrypted.
+  const secretPackets = privateKey
+    .getKeys()
+    .map(({ keyPacket }) => keyPacket)
+    .filter(
+      (p): p is openpgp.SecretKeyPacket | openpgp.SecretSubkeyPacket =>
+        p instanceof openpgp.SecretKeyPacket || p instanceof openpgp.SecretSubkeyPacket,
+    );
+  const encrypted = secretPackets.filter((p) => !p.isMissingSecretKeyMaterial() && !p.isDecrypted());
+  // Material openpgp cannot read (a smart-card stub, or an unsupported
+  // encryption) may or may not need the passphrase, so no warning is given;
+  // if signing needs that packet, the trial signature below stops the run.
+  const unreadable = secretPackets.some((p) => p.isMissingSecretKeyMaterial() && !p.isDummy());
+  if (encrypted.length > 0) {
     if (passphrase === null) {
       throw new SigningInputError('The key in "gpg_private_key" is encrypted: set its passphrase in "gpg_passphrase".');
     }
     try {
-      privateKey = await openpgp.decryptKey({ privateKey, passphrase });
+      for (const packet of encrypted) {
+        await packet.decrypt(passphrase);
+      }
     } catch (e) {
       throw new SigningInputError('"gpg_passphrase" does not decrypt the key in "gpg_private_key".', { cause: e });
     }
-  } else if (passphrase !== null) {
+  } else if (passphrase !== null && !unreadable) {
     core.warning('"gpg_passphrase" was ignored, because the key in "gpg_private_key" is not encrypted.');
   }
 
@@ -96,18 +112,10 @@ export const loadCommitSignature = async (inputs: SigningInputs): Promise<Commit
     throw new SigningInputError('The key in "gpg_private_key" cannot sign.', { cause: e });
   }
 
-  // A revoked or expired user ID no longer vouches for its email.
-  const valid = await Promise.all(
-    privateKey.users.map((u) =>
-      u.verify().then(
-        () => true,
-        () => false,
-      ),
-    ),
-  );
-  const keyEmails = privateKey.users.flatMap((u, i) => (valid[i] && u.userID?.email ? [u.userID.email] : []));
-  // Compared without case, so that this check never stops an email GitHub may
-  // accept; GitHub still verifies each commit, and a mismatch fails it there.
+  // Every user ID counts, revoked or expired ones included, and case is
+  // ignored, so that this check never stops an email GitHub may accept;
+  // GitHub still verifies each commit, and a mismatch fails it there.
+  const keyEmails = privateKey.users.flatMap((u) => (u.userID?.email ? [u.userID.email] : []));
   if (!keyEmails.some((e) => e.toLowerCase() === email.toLowerCase())) {
     throw new SigningInputError(
       `"gpg_email" (${email}) is not one of the emails of the key in "gpg_private_key": ${keyEmails.join(', ') || 'the key has none'}.`,

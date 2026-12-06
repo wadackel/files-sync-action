@@ -52256,10 +52256,11 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
                 // A request whose method or commit message differs from the config is
                 // replaced. With a merge queue, the queue's rule sets the method. An
                 // empty headline or body is never sent, so GitHub's own is kept, and
-                // a rebase makes no merge commit, so GitHub may not keep one.
+                // a rebase makes no merge commit, so GitHub may not keep one. Text is
+                // compared trimmed: GitHub may drop the line breaks around a body.
+                const sameText = (sent, kept) => !sent || sent.trim() === (kept ?? '').trim();
                 const sameMessage = strategy === 'rebase' ||
-                    ((!commitHeadline || request.commitHeadline === commitHeadline) &&
-                        (!commitBody || request.commitBody === commitBody));
+                    (sameText(commitHeadline, request.commitHeadline) && sameText(commitBody, request.commitBody));
                 const same = gpr.isMergeQueueEnabled || (request.mergeMethod === strategy.toUpperCase() && sameMessage);
                 if (mode === 'auto' && same) {
                     return MergeResult.AlreadyHandled;

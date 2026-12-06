@@ -7,6 +7,7 @@ import {
   type GitHubRepositoryMergePullRequestParams,
 } from './github.js';
 import type { Inputs } from './inputs.js';
+import { splitCommitMessage } from './utils.js';
 
 const inputsWith = (githubApiUrl: string): Inputs => ({
   github_token: 'token',
@@ -241,6 +242,27 @@ test('keeps an auto-merge request that matches the config', async () => {
   expect(result).toBe(MergeResult.AlreadyHandled);
   expect(fake.mutations).toEqual([]);
 });
+
+test.each([
+  ['a blank line after the headline', 'sync\n\nbody'],
+  ['a YAML block scalar', 'sync\n\nbody\n'],
+])(
+  'keeps an auto-merge request whose body GitHub stored without the line breaks around it, for %s',
+  async (_, message) => {
+    const { headline, body } = splitCommitMessage(message);
+    const fake = await fakeRepository(
+      blockedWith({ mergeMethod: 'SQUASH', commitHeadline: 'sync', commitBody: 'body' }),
+    );
+
+    const result = await fake.repo.mergePullRequest(
+      merge({ strategy: 'squash', commitHeadline: headline, commitBody: body }),
+    );
+
+    expect(body).not.toBe('body');
+    expect(result).toBe(MergeResult.AlreadyHandled);
+    expect(fake.mutations).toEqual([]);
+  },
+);
 
 test('keeps an auto-merge request whose commit message GitHub filled in when the config sets none', async () => {
   const fake = await fakeRepository(

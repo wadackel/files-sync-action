@@ -83417,12 +83417,13 @@ const renderIn = (context) => (template, data) => {
     }
 };
 /**
- * Compiles `pull_request.body` and checks it with one changed file, one
- * deleted path, and both, the shapes a pull request can have, so that a syntax
- * error or an unknown variable fails before anything is written, including
- * one inside a loop over the files. Any other error of that check is left to
- * the real render: `<%- changes[0].to %>` throws without a changed file, yet
- * renders in every pull request that has one.
+ * Compiles `pull_request.body` and checks it with the shapes a pull request
+ * can have: one changed file synced to the same path, one synced to another
+ * path, one deleted path, and all three. A syntax error or an unknown variable
+ * then fails before anything is written, including one inside a loop over the
+ * files or in a branch on `file.from !== file.to`. Any other error of that
+ * check is left to the real render: `<%- changes[0].to %>` throws without a
+ * changed file, yet renders in every pull request that has one.
  */
 const compilePullRequestBody = ({ template, index, }) => {
     const context = `patterns.${index} - Render pull request error: `;
@@ -83445,12 +83446,14 @@ const compilePullRequestBody = ({ template, index, }) => {
         ...data,
         index,
     });
-    const change = { from: 'a.txt', to: 'a.txt' };
-    const deletion = { path: 'b.txt' };
+    const sameChange = { from: 'a.txt', to: 'a.txt' };
+    const movedChange = { from: 'src/b.txt', to: 'b.txt' };
+    const deletion = { path: 'c.txt' };
     for (const sample of [
-        { changes: [change], deleted: [] },
+        { changes: [sameChange], deleted: [] },
+        { changes: [movedChange], deleted: [] },
         { changes: [], deleted: [deletion] },
-        { changes: [change], deleted: [deletion] },
+        { changes: [sameChange, movedChange], deleted: [deletion] },
     ]) {
         try {
             renderBody(sample);

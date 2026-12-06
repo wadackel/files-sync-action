@@ -781,8 +781,8 @@ test('names the pattern, the repository and the step in the error of a failed st
 test('names the pattern, the repository and the template when the pull request body fails on the real changes', async () => {
   const repo = createRepo();
 
-  // Only two files change, so the third is missing. The startup check, with one changed file,
-  // gets a TypeError here and leaves it to this render.
+  // Only two files change, so the third is missing. The startup check, with at most two changed
+  // files, gets a TypeError here and leaves it to this render.
   const error = await syncRepository(params(repo, { pull_request: { body: '<%- changes[2].to %>' } })).catch(
     (e: unknown) => e,
   );
@@ -850,6 +850,24 @@ test.each([
   {
     name: 'an unknown variable used only when pull_request.body has deleted paths',
     pattern: { pull_request: { body: '<% if (deleted.length) { %><%- typo %><% } %>' } },
+    step: 'pull request',
+  },
+  {
+    name: 'an unknown variable used only for a file synced to another path in pull_request.body',
+    pattern: {
+      pull_request: {
+        body: '<% for (const file of changes) { %><% if (file.from === file.to) { %><%- file.to %><% } else { %><%- flie.from %><% } %><% } %>',
+      },
+    },
+    step: 'pull request',
+  },
+  {
+    name: 'an unknown variable used only for a file synced to the same path in pull_request.body',
+    pattern: {
+      pull_request: {
+        body: '<% for (const file of changes) { %><% if (file.from !== file.to) { %><%- file.to %><% } else { %><%- flie.to %><% } %><% } %>',
+      },
+    },
     step: 'pull request',
   },
   {

@@ -51767,9 +51767,20 @@ const hasTlsFailure = (e) => (0,errors/* chainOf */.dR)(e).some((cause) => {
     const code = cause?.code;
     return typeof code === 'string' && TLS_FAILURE_CODE.test(code);
 });
+// fetch reports a failed connection as `TypeError: fetch failed` with the
+// network error as its cause. A TypeError without a cause was raised while
+// building the request, such as for a URL with credentials or an invalid
+// header value.
+const hasBuildFailure = (e) => {
+    const thrown = e.cause;
+    return thrown instanceof TypeError && thrown.cause === undefined;
+};
 // A dropped connection is reported as a 500 without any response, and so are
-// a URL that does not parse and a failed TLS handshake, which no retry fixes.
-const isTransient = (e) => e.response !== undefined ? e.status >= 500 : e.status === 500 && URL.canParse(e.request.url) && !hasTlsFailure(e);
+// a request that cannot be built, a URL that does not parse and a failed TLS
+// handshake, which no retry fixes.
+const isTransient = (e) => e.response !== undefined
+    ? e.status >= 500
+    : e.status === 500 && URL.canParse(e.request.url) && !hasBuildFailure(e) && !hasTlsFailure(e);
 // When the connection drops while a JSON body is read, @octokit/request
 // resolves with the body as a string, `""` for none, instead of failing.
 const isCutShort = (response) => response.status !== 204 &&
@@ -51777,16 +51788,18 @@ const isCutShort = (response) => response.status !== 204 &&
     /^application\/(scim\+)?json\b/i.test(header(response, 'content-type') ?? '') &&
     typeof response.data === 'string';
 // A 2xx status line means GitHub already ran the mutation, and a merge sent
-// again fails on the merged pull request; a cut short REST write is sent again
-// since its caller reads the response, which is lost.
+// again fails on the merged pull request, so the mutation resolves; a cut
+// short REST write is sent again since its caller reads the response, which
+// is lost.
 const isGraphqlMutation = (options) => typeof options.query === 'string' && /^\s*mutation\b/.test(options.query);
 const formatTime = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /**
  * Creates an Octokit whose requests are retried after a dropped connection or
  * a 5xx response, and wait out primary and secondary rate limits. A request
- * that runs out of retries fails with the error, or resolves to the response,
- * it would have without them. Requests are not spaced out in advance.
+ * that runs out of retries fails with the error it would have without them,
+ * or, when its response is still cut short, with an error that names the
+ * request. Requests are not spaced out in advance.
  */
 const createOctokit = ({ token, baseUrl, fetch, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), }) => {
     const octokit = getOctokit(token, { baseUrl, ...(fetch !== undefined ? { request: { fetch } } : {}) });
@@ -51825,10 +51838,13 @@ const createOctokit = ({ token, baseUrl, fetch, sleep = (ms) => new Promise((res
             try {
                 const response = await request(options);
                 const { url } = octokit.request.endpoint.parse(options);
-                if (isCutShort(response) &&
-                    !isGraphqlMutation(options) &&
-                    (await waitTransient('got a response cut short', options.method, url))) {
-                    continue;
+                if (isCutShort(response) && !isGraphqlMutation(options)) {
+                    if (await waitTransient('got a response cut short', options.method, url)) {
+                        continue;
+                    }
+                    // Its data is the body as a string, which a caller reading fields
+                    // from it would take for missing fields and fail on later.
+                    throw new Error(`${options.method} ${(0,errors/* requestPath */.Zq)(url)} got a response cut short, and its ${TRANSIENT_RETRIES} retries are used up.`);
                 }
                 const limit = (0,errors/* requestPath */.Zq)(url).endsWith('/graphql') ? graphqlRateLimitOf(response) : null;
                 if (limit === null || !(await waitOut(limit, options.method, url))) {
@@ -52243,7 +52259,23 @@ const createGitHubRepository = async ({ octokit, name, }) => {
         },
     };
 };
+/**
+ * Creates the client for the GitHub API at `github_api_url`. Throws, without
+ * repeating the URL, when it holds a user name or password or is not an http
+ * or https URL: every request to it would fail, and the error would print the
+ * URL, password included.
+ */
 const createGitHub = (inputs) => {
+    // Any "@" rather than the parsed user name and password: a password with an
+    // unencoded "/" parses as a host and a path ("http://u:/PW@host" has host
+    // "u"), and would then be printed in the path of every request.
+    if (inputs.github_api_url.includes('@')) {
+        throw new Error('github_api_url must not contain a user name or password ("user:password@"). Pass the token in github_token.');
+    }
+    const url = URL.parse(inputs.github_api_url);
+    if (url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+        throw new Error('github_api_url must be an http or https URL, such as "https://api.github.com".');
+    }
     const octokit = createOctokit({ token: inputs.github_token, baseUrl: inputs.github_api_url });
     return {
         initializeRepository: (name) => createGitHubRepository({ octokit, name }),
@@ -52344,8 +52376,10 @@ const run = async () => {
     const cwd = process.cwd();
     const inputs = (0,_inputs_js__WEBPACK_IMPORTED_MODULE_5__/* .getInputs */ .G)();
     let sign;
+    let github;
     try {
         sign = await (0,_signing_js__WEBPACK_IMPORTED_MODULE_8__/* .loadCommitSignature */ .MK)(inputs);
+        github = (0,_github_js__WEBPACK_IMPORTED_MODULE_4__/* .createGitHub */ .Cl)(inputs);
     }
     catch (e) {
         (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
@@ -52364,7 +52398,6 @@ const run = async () => {
     }
     _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .json */ .Pq)(config)}`);
     const settings = config.settings;
-    const github = (0,_github_js__WEBPACK_IMPORTED_MODULE_4__/* .createGitHub */ .Cl)(inputs);
     const prUrls = new Set();
     const syncedFiles = new Set();
     const control = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .createFailureControl */ .o0)({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });

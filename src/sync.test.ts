@@ -1186,8 +1186,8 @@ test.each([
   {
     name: 'the same repository with and without a target branch in one pattern',
     targets: [
-      { index: 0, name: 'acme/target', branch: 'files-sync/source-repo-0' },
-      { index: 0, name: 'acme/target@dev', branch: 'files-sync/source-repo-0' },
+      { index: 0, name: 'acme/target', branch: 'files-sync/source-repo-0', disabled: false },
+      { index: 0, name: 'acme/target@dev', branch: 'files-sync/source-repo-0', disabled: false },
     ],
     conflict:
       'patterns.0 "acme/target" and patterns.0 "acme/target@dev" both use the branch "files-sync/source-repo-0" in acme/target',
@@ -1195,8 +1195,8 @@ test.each([
   {
     name: 'two patterns whose branch format renders the same name',
     targets: [
-      { index: 0, name: 'acme/target', branch: 'files-sync/shared' },
-      { index: 1, name: 'acme/target', branch: 'files-sync/shared' },
+      { index: 0, name: 'acme/target', branch: 'files-sync/shared', disabled: false },
+      { index: 1, name: 'acme/target', branch: 'files-sync/shared', disabled: false },
     ],
     conflict:
       'patterns.0 "acme/target" and patterns.1 "acme/target" both use the branch "files-sync/shared" in acme/target',
@@ -1204,8 +1204,8 @@ test.each([
   {
     name: 'the same repository written in another case',
     targets: [
-      { index: 0, name: 'acme/target@main', branch: 'files-sync/shared' },
-      { index: 3, name: 'ACME/Target@dev', branch: 'files-sync/shared' },
+      { index: 0, name: 'acme/target@main', branch: 'files-sync/shared', disabled: false },
+      { index: 3, name: 'ACME/Target@dev', branch: 'files-sync/shared', disabled: false },
     ],
     conflict:
       'patterns.0 "acme/target@main" and patterns.3 "ACME/Target@dev" both use the branch "files-sync/shared" in ACME/Target',
@@ -1223,9 +1223,9 @@ test.each([
 test('lists every target that shares a branch with an earlier one', () => {
   expect(() =>
     checkSyncBranches([
-      { index: 0, name: 'acme/a', branch: 'shared' },
-      { index: 1, name: 'acme/a', branch: 'shared' },
-      { index: 2, name: 'acme/a@dev', branch: 'shared' },
+      { index: 0, name: 'acme/a', branch: 'shared', disabled: false },
+      { index: 1, name: 'acme/a', branch: 'shared', disabled: false },
+      { index: 2, name: 'acme/a@dev', branch: 'shared', disabled: false },
     ]),
   ).toThrow(
     /\n {2}- patterns\.0 "acme\/a" and patterns\.1 "acme\/a" .*\n {2}- patterns\.0 "acme\/a" and patterns\.2 "acme\/a@dev" /,
@@ -1251,10 +1251,10 @@ test('drops, with a warning, a repository that repeats an earlier one of the pat
 test('accepts targets that use different branches or different repositories', () => {
   expect(() =>
     checkSyncBranches([
-      { index: 0, name: 'acme/target', branch: 'files-sync/source-repo-0' },
-      { index: 1, name: 'acme/target@dev', branch: 'files-sync/source-repo-1' },
-      { index: 2, name: 'acme/other', branch: 'files-sync/source-repo-1' },
-      { index: 2, name: 'other/target', branch: 'files-sync/source-repo-1' },
+      { index: 0, name: 'acme/target', branch: 'files-sync/source-repo-0', disabled: false },
+      { index: 1, name: 'acme/target@dev', branch: 'files-sync/source-repo-1', disabled: false },
+      { index: 2, name: 'acme/other', branch: 'files-sync/source-repo-1', disabled: false },
+      { index: 2, name: 'other/target', branch: 'files-sync/source-repo-1', disabled: false },
     ]),
   ).not.toThrow();
 });
@@ -1262,17 +1262,30 @@ test('accepts targets that use different branches or different repositories', ()
 test('rejects a target whose branch is the target branch of another target in the same repository', () => {
   expect(() =>
     checkSyncBranches([
-      { index: 0, name: 'acme/target@release', branch: 'files-sync/source-repo-0' },
-      { index: 1, name: 'ACME/target', branch: 'release' },
-      { index: 2, name: 'acme/other', branch: 'release' },
+      { index: 0, name: 'acme/target@release', branch: 'files-sync/source-repo-0', disabled: false },
+      { index: 1, name: 'ACME/target', branch: 'release', disabled: false },
+      { index: 2, name: 'acme/other', branch: 'release', disabled: false },
     ]),
   ).toThrow(
     /^Sync branch conflict: these targets may reset the target branch of another target and drop its commits:\n {2}- patterns\.1 "ACME\/target" uses the branch "release", which patterns\.0 "acme\/target@release" synchronizes into\nGive branch\.format a branch that no target in the repository uses after "@"\.$/,
   );
 });
 
-test('accepts a target whose branch is its own target branch, which only pull_request.disabled lets it push to', () => {
-  expect(() => checkSyncBranches([{ index: 0, name: 'acme/target@release', branch: 'release' }])).not.toThrow();
+test('accepts a target whose branch is its own target branch with pull_request.disabled', () => {
+  expect(() =>
+    checkSyncBranches([{ index: 0, name: 'acme/target@release', branch: 'release', disabled: true }]),
+  ).not.toThrow();
+});
+
+test('rejects a target whose branch is its own target branch after @ without pull_request.disabled', () => {
+  expect(() =>
+    checkSyncBranches([
+      { index: 0, name: 'acme/target@release', branch: 'release', disabled: false },
+      { index: 1, name: 'acme/target', branch: 'main', disabled: false },
+    ]),
+  ).toThrow(
+    /^Sync branch conflict: these targets would commit to their target branch without a pull request:\n {2}- patterns\.0 "acme\/target@release" uses its target branch "release"\nGive branch\.format another branch name, or set pull_request\.disabled to true to push to the target branch directly\.$/,
+  );
 });
 
 // Runs the syncs the way `run()` does: one after another, stopping when told to.

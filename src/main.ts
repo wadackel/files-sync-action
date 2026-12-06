@@ -77,8 +77,8 @@ const run = async (): Promise<number> => {
       };
     });
     checkSyncBranches(
-      rendered.flatMap(({ repositories, templates: { branch } }, index) =>
-        repositories.map((name) => ({ index, name, branch })),
+      rendered.flatMap(({ repositories, cfg, templates: { branch } }, index) =>
+        repositories.map((name) => ({ index, name, branch, disabled: cfg.pull_request.disabled })),
       ),
     );
 

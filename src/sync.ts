@@ -284,6 +284,8 @@ export type SyncTarget = {
   /** The repository as written in the configuration. */
   name: string;
   branch: string;
+  /** `pull_request.disabled` of the pattern, which alone allows pushing to the target branch itself. */
+  disabled: boolean;
 };
 
 /**
@@ -298,6 +300,9 @@ export type SyncTarget = {
  * Also throws when a target's branch is the target branch after `@` of
  * another target in the same repository: the sync branch is reset to its own
  * base before the commit, which would drop the commits of that target branch.
+ * And when a target's branch is its own target branch after `@` without
+ * `pull_request.disabled`, which `syncRepository()` would reject anyway after
+ * the repositories before it were written to.
  */
 export const checkSyncBranches = (targets: SyncTarget[]): void => {
   const parsedTargets = targets.map((target) => ({ target, parsed: parseConfiguredRepository(target.name) }));
@@ -327,9 +332,16 @@ export const checkSyncBranches = (targets: SyncTarget[]): void => {
     }
   }
   const resets: string[] = [];
+  const ownBases: string[] = [];
   for (const { target, parsed } of parsedTargets) {
+    if (parsed.branch === target.branch) {
+      if (!target.disabled) {
+        ownBases.push(`patterns.${target.index} "${target.name}" uses its target branch "${target.branch}"`);
+      }
+      continue;
+    }
     const owner = baseOwners.get(JSON.stringify([repositoryKey(parsed), target.branch]));
-    if (owner !== undefined && parsed.branch !== target.branch) {
+    if (owner !== undefined) {
       resets.push(
         `patterns.${target.index} "${target.name}" uses the branch "${target.branch}", which patterns.${owner.index} "${owner.name}" synchronizes into`,
       );
@@ -352,6 +364,15 @@ export const checkSyncBranches = (targets: SyncTarget[]): void => {
         'Sync branch conflict: these targets may reset the target branch of another target and drop its commits:',
         ...resets.map((c) => `  - ${c}`),
         'Give branch.format a branch that no target in the repository uses after "@".',
+      ].join('\n'),
+    );
+  }
+  if (ownBases.length > 0) {
+    sections.push(
+      [
+        'Sync branch conflict: these targets would commit to their target branch without a pull request:',
+        ...ownBases.map((c) => `  - ${c}`),
+        'Give branch.format another branch name, or set pull_request.disabled to true to push to the target branch directly.',
       ].join('\n'),
     );
   }

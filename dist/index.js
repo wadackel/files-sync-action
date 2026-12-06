@@ -52614,7 +52614,7 @@ const run = async () => {
                 }),
             };
         });
-        (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .checkSyncBranches */ .YN)(rendered.flatMap(({ repositories, templates: { branch } }, index) => repositories.map((name) => ({ index, name, branch }))));
+        (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .checkSyncBranches */ .YN)(rendered.flatMap(({ repositories, cfg, templates: { branch } }, index) => repositories.map((name) => ({ index, name, branch, disabled: cfg.pull_request.disabled }))));
         // Resolved here rather than in the loop below: a missing file, an invalid
         // `to` or a broken file template in a later pattern would otherwise end the
         // run after earlier patterns had written, and a retry fails the same way.
@@ -83680,6 +83680,9 @@ const uniqueRepositories = ({ index, repositories, warn, }) => {
  * Also throws when a target's branch is the target branch after `@` of
  * another target in the same repository: the sync branch is reset to its own
  * base before the commit, which would drop the commits of that target branch.
+ * And when a target's branch is its own target branch after `@` without
+ * `pull_request.disabled`, which `syncRepository()` would reject anyway after
+ * the repositories before it were written to.
  */
 const checkSyncBranches = (targets) => {
     const parsedTargets = targets.map((target) => ({ target, parsed: parseConfiguredRepository(target.name) }));
@@ -83705,9 +83708,16 @@ const checkSyncBranches = (targets) => {
         }
     }
     const resets = [];
+    const ownBases = [];
     for (const { target, parsed } of parsedTargets) {
+        if (parsed.branch === target.branch) {
+            if (!target.disabled) {
+                ownBases.push(`patterns.${target.index} "${target.name}" uses its target branch "${target.branch}"`);
+            }
+            continue;
+        }
         const owner = baseOwners.get(JSON.stringify([repositoryKey(parsed), target.branch]));
-        if (owner !== undefined && parsed.branch !== target.branch) {
+        if (owner !== undefined) {
             resets.push(`patterns.${target.index} "${target.name}" uses the branch "${target.branch}", which patterns.${owner.index} "${owner.name}" synchronizes into`);
         }
     }
@@ -83724,6 +83734,13 @@ const checkSyncBranches = (targets) => {
             'Sync branch conflict: these targets may reset the target branch of another target and drop its commits:',
             ...resets.map((c) => `  - ${c}`),
             'Give branch.format a branch that no target in the repository uses after "@".',
+        ].join('\n'));
+    }
+    if (ownBases.length > 0) {
+        sections.push([
+            'Sync branch conflict: these targets would commit to their target branch without a pull request:',
+            ...ownBases.map((c) => `  - ${c}`),
+            'Give branch.format another branch name, or set pull_request.disabled to true to push to the target branch directly.',
         ].join('\n'));
     }
     if (sections.length > 0) {

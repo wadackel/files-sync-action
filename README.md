@@ -186,7 +186,7 @@ To keep going instead, set `continue_on_failure` to `true`. The action then logs
     continue_on_failure: true
 ```
 
-A `branch.format` that fails to render, or two targets that would share a branch (see [`branch.format`](#branchformat)), stops the run before any repository is written to, whatever `continue_on_failure` says: a retry would fail the same way.
+A template that fails to render (`branch.format`, `commit.format`, `commit.subject`, `pull_request.title`, `pull_request.body`, or `merge.commit.format` and `merge.commit.subject` when `merge.mode` is not `disabled`), or two targets that would share a branch (see [`branch.format`](#branchformat)), stops the run before any repository is written to, whatever `continue_on_failure` says: a retry would fail the same way. `pull_request.body` is checked by rendering it with sample lists: one changed file synced to the same path, one synced to another path (`from` differs from `to`), one deleted path, and all three. A syntax error, or an unknown variable in any part those renders run (a loop over `changes` and a branch on `file.from === file.to` included), stops the run there. Any other error, such as `<%- changes[0].to %>` in a PR that only deletes files, is reported when the body is rendered, after the files are pushed.
 
 ## Inputs
 

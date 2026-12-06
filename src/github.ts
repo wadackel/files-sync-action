@@ -1,9 +1,9 @@
 import * as core from '@actions/core';
-import * as openpgp from 'openpgp';
 import { isHttpError } from './errors.js';
 import type { Inputs } from './inputs.js';
 import type { MergeMode, MergeStrategy } from './config.ts';
 import { createOctokit } from './octokit.js';
+import { buildCommitSignature, type CommitSignature } from './signing.js';
 
 const removeAtMark = (input: string) => input.replace(/^@/, '');
 
@@ -15,35 +15,6 @@ const parseRepositoryName = (name: string): [owner: string, repo: string, branch
     throw new Error(`Repository name must be in the "owner/repo" format. ("${name}" is an invalid format)`);
   }
   return [owner, repo, branch];
-};
-
-// Builds the author, committer and signature fields of a signed commit.
-// The signed payload must match, byte for byte, the commit object GitHub
-// assembles from these fields, so both are built from the same values.
-const buildCommitSignature = async (sign: CommitSignature, tree: string, parent: string, message: string) => {
-  const privateKey = await openpgp.decryptKey({
-    privateKey: await openpgp.readPrivateKey({ armoredKey: sign.privateKey }),
-    passphrase: sign.passphrase,
-  });
-
-  const now = Date.now();
-  const identity = `${sign.username} <${sign.email}> ${Math.floor(now / 1000)} +0000`;
-  const payload = await openpgp.createMessage({
-    text: [`tree ${tree}`, `parent ${parent}`, `author ${identity}`, `committer ${identity}`, '', message].join('\n'),
-  });
-
-  const signature = await openpgp.sign({
-    message: payload,
-    signingKeys: [privateKey],
-    detached: true,
-  });
-
-  const date = new Date(now).toISOString();
-  return {
-    author: { name: sign.username, email: sign.email, date },
-    committer: { name: sign.username, email: sign.email, date },
-    signature: signature.toString(),
-  };
 };
 
 export type Repository = {
@@ -110,13 +81,6 @@ export type CommitDeleteFile = {
 export type CommitDiffEntry = {
   status: string;
   filename: string;
-};
-
-export type CommitSignature = {
-  username: string;
-  email: string;
-  privateKey: string;
-  passphrase: string;
 };
 
 export type GitHubRepositoryCreateTreeParams = {

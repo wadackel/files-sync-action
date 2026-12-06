@@ -16,13 +16,13 @@ inputs:
     description: 'The path for the sync configuration file.'
     default: '.github/files-sync-config.yaml'
   gpg_username:
-    description: 'Author and committer name used on signed commits.'
+    description: 'Author and committer name used on signed commits. Required to sign commits, with `gpg_email` and `gpg_private_key`.'
   gpg_email:
-    description: 'Author and committer email used on signed commits. It must be one of the emails of the GPG key.'
+    description: 'Author and committer email used on signed commits. It must be one of the emails of the GPG key. Required to sign commits, with `gpg_username` and `gpg_private_key`.'
   gpg_private_key:
-    description: 'ASCII-armored GPG private key used to sign the sync commits. When omitted, commits are not signed.'
+    description: 'ASCII-armored GPG private key used to sign the sync commits. When omitted, the action does not sign commits. Not needed with a GitHub App token, whose commits GitHub already signs; setting it replaces that signature.'
   gpg_passphrase:
-    description: 'Passphrase of the GPG private key.'
+    description: 'Passphrase of the GPG private key. Required only when the key is encrypted; ignored with a warning otherwise.'
   continue_on_failure:
     description: 'When `true`, a repository that fails to sync does not stop the run: the action moves on to the next repository and retries the failed ones once at the end. When `false`, the run stops at the first failure.'
     default: 'false'

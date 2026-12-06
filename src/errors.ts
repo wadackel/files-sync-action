@@ -6,7 +6,7 @@ type HttpError = Error & {
   response?: unknown;
 };
 
-const isHttpError = (e: unknown): e is HttpError =>
+export const isHttpError = (e: unknown): e is HttpError =>
   e instanceof Error &&
   e.name === 'HttpError' &&
   typeof (e as Partial<HttpError>).status === 'number' &&

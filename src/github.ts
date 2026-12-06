@@ -1,6 +1,7 @@
 import * as core from '@actions/core';
 import { getOctokit } from '@actions/github';
 import * as openpgp from 'openpgp';
+import { isHttpError } from './errors.js';
 import type { Inputs } from './inputs.js';
 import type { MergeMode, MergeStrategy } from './config.ts';
 
@@ -209,12 +210,40 @@ type GraphPullRequestMergeInput = {
   pullRequestId: string;
 };
 
-const createGitHubRepository = async ({ octokit, name }: CreateGitHubRepositoryParams): Promise<GitHubRepository> => {
+/** The SHA of Git's empty tree, the tree of a commit that has no files. */
+const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+export const createGitHubRepository = async ({
+  octokit,
+  name,
+}: CreateGitHubRepositoryParams): Promise<GitHubRepository> => {
   const [owner, repoName, baseBranch] = parseRepositoryName(name);
 
   const defaults = {
     owner,
     repo: repoName,
+  };
+
+  const isEmptyTree = async (sha: string) =>
+    sha === EMPTY_TREE_SHA ||
+    (await octokit.rest.git.getCommit({ ...defaults, commit_sha: sha }).then(
+      ({ data }) => data.tree.sha === EMPTY_TREE_SHA,
+      () => false,
+    ));
+
+  // GitHub answers 404 to a listing of the empty tree, though it exists, and
+  // also to a repository the token cannot read. So a 404 counts as an empty
+  // listing only when the SHA is the empty tree or a commit of it.
+  const listTree = async (sha: string) => {
+    try {
+      const { data } = await octokit.rest.git.getTree({ ...defaults, recursive: 'true', tree_sha: sha });
+      return { truncated: data.truncated, tree: data.tree };
+    } catch (e) {
+      if (isHttpError(e) && e.status === 404 && (await isEmptyTree(sha))) {
+        return { truncated: false, tree: [] };
+      }
+      throw e;
+    }
   };
 
   const { data: repo } = await octokit.rest.repos.get(defaults);
@@ -401,11 +430,7 @@ const createGitHubRepository = async ({ octokit, name }: CreateGitHubRepositoryP
         // HttpError: GitRPC::BadObjectState
 
         // Get the entire tree of the parent commit
-        const { data: originTree } = await octokit.rest.git.getTree({
-          ...defaults,
-          recursive: 'true',
-          tree_sha: parent,
-        });
+        const originTree = await listTree(parent);
         if (originTree.truncated) {
           core.info(
             'The tree in the requested repository was truncated due to size. This may cause issues with the deletion of files.',
@@ -452,11 +477,7 @@ const createGitHubRepository = async ({ octokit, name }: CreateGitHubRepositoryP
     },
 
     getTree: async (sha) => {
-      const { data: tree } = await octokit.rest.git.getTree({
-        ...defaults,
-        recursive: 'true',
-        tree_sha: sha,
-      });
+      const tree = await listTree(sha);
 
       return {
         truncated: tree.truncated,

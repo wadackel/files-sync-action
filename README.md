@@ -518,6 +518,8 @@ The following template variables are available for various keys:
 
 A footer crediting `files-sync-action` is appended to the rendered body. It cannot be disabled.
 
+GitHub rejects a PR body over 65,536 characters. When the rendered body is longer than 60,000 characters, as it can be with the default template and a few thousand changed files, the Action cuts it at the last line break that fits, adds a note saying how many lines are not shown and pointing to the "Files changed" tab, keeps the footer, and logs a warning. `changes`, `deleted`, the `synced_files` output and the "Changed Files" log still cover every file.
+
 ### `MergeConfig`
 
 Configure the merge of the automatically generated PR when synchronizing files.

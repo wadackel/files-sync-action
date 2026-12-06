@@ -3,6 +3,7 @@ import { getOctokit } from '@actions/github';
 import type { PrivateKey } from 'openpgp';
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { PatternConfig } from './config.js';
+import { PR_FOOTER } from './constants.js';
 import { ContextError } from './errors.js';
 import {
   createGitHubRepository,
@@ -16,6 +17,8 @@ import type { CommitSignature } from './signing.js';
 import {
   checkSyncBranches,
   createFailureControl,
+  fitPullRequestBody,
+  PULL_REQUEST_BODY_LIMIT,
   renderPatternTemplates,
   resolveEntryConfig,
   syncRepository,
@@ -1144,4 +1147,83 @@ test('lists a file deleted by delete_files in the pull request body and the sync
   const body = (request as { body: string }).body;
   expect(body).toContain('### Modified Files\n\n- `moved.md`\n');
   expect(body).toContain('### Deleted Files\n\n- `readme.md`\n');
+});
+
+const renderDefaultBody = (data: { changes: { from: string; to: string }[]; deleted: { path: string }[] }) =>
+  renderPatternTemplates({
+    config: resolveEntryConfig(undefined, { files: [], repositories: [] }),
+    index: 0,
+  }).renderPullRequestBody(data);
+
+test('sends a pull request body within the limit as it renders', async () => {
+  const repo = createRepo();
+
+  await syncRepository(params(repo));
+
+  const { body } = vi.mocked(repo.createOrUpdatePullRequest).mock.calls[0]![0];
+  expect(body).toBe(
+    renderDefaultBody({
+      changes: [
+        { from: 'a.txt', to: 'a.txt' },
+        { from: 'shared/b.txt', to: 'out/b.txt' },
+      ],
+      deleted: [{ path: 'old.txt' }],
+    }),
+  );
+  expect(core.warning).not.toHaveBeenCalled();
+});
+
+test('cuts a pull request body over the limit at a line break, keeping the footer, and reports every file', async () => {
+  const paths = Array.from({ length: 3000 }, (_, i) => `many/file-with-a-fairly-long-name-${i}.txt`);
+  const repo = createRepo({
+    compareCommits: vi.fn(async () => paths.map((filename) => ({ status: 'added', filename }))),
+  });
+  const full = renderDefaultBody({ changes: paths.map((p) => ({ from: p, to: p })), deleted: [] });
+
+  const files = paths.map((p) => ({ from: p, to: p, mode: '100644', content: Buffer.from(p) }) as const);
+  const result = await syncRepository({ ...params(repo), files, deleteFiles: [] });
+
+  const { body } = vi.mocked(repo.createOrUpdatePullRequest).mock.calls[0]![0];
+  expect(full.length).toBeGreaterThan(65_536);
+  expect(body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_LIMIT);
+  expect(body.endsWith(PR_FOOTER)).toBe(true);
+  expect(body).toContain('| 3000 files |');
+  const [kept = '', note = ''] = body.split('\n\n> [!NOTE]\n');
+  expect(full.startsWith(`${kept}\n`)).toBe(true);
+  const omitted = full.slice(0, -PR_FOOTER.length).split('\n').length - kept.split('\n').length;
+  expect(note).toMatch(
+    new RegExp(
+      `^> ${omitted} more lines of this description are not shown, .* The "Files changed" tab of this pull request lists every change`,
+    ),
+  );
+  expect(core.warning).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(
+      new RegExp(
+        `^patterns\\.0 owner/repo: the pull request body has ${full.length} characters, over the 60000 kept .* its last ${omitted} lines are not shown\\.$`,
+      ),
+    ),
+  );
+  expect(result?.syncedFiles).toEqual(paths);
+  expect(infoLog()).toMatchObject({ 'Changed Files': '3000' });
+});
+
+test.each([
+  { name: 'a body that fits', body: `short\n${PR_FOOTER}` },
+  { name: 'a body without the footer', body: 'x'.repeat(PULL_REQUEST_BODY_LIMIT + 1) },
+])('leaves $name as it is', ({ body }) => {
+  expect(fitPullRequestBody(body)).toEqual({ body, omittedLines: 0 });
+});
+
+test('cuts a body whose first line is over the limit inside the line, not between the halves of a surrogate pair', () => {
+  for (const pad of [0, 1]) {
+    const text = `${'x'.repeat(PULL_REQUEST_BODY_LIMIT - 1000 + pad)}${'😀'.repeat(1000)}\nsecond`;
+
+    const fitted = fitPullRequestBody(`${text}${PR_FOOTER}`);
+
+    expect(fitted.body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_LIMIT);
+    expect(fitted.omittedLines).toBe(2);
+    expect(fitted.body).toContain('> 2 more lines of this description are not shown');
+    expect(fitted.body.endsWith(PR_FOOTER)).toBe(true);
+    expect(fitted.body).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  }
 });

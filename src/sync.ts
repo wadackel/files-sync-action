@@ -85,6 +85,35 @@ export type PatternTemplates = {
 };
 
 /**
+ * The length a pull request body is cut to. GitHub rejects a body over 65,536
+ * characters; the margin is for a count that may differ from the length of a
+ * JavaScript string.
+ */
+export const PULL_REQUEST_BODY_LIMIT = 60_000;
+
+/**
+ * Cuts a rendered pull request body longer than `PULL_REQUEST_BODY_LIMIT` at
+ * the last line break that fits, and appends a note on the lines left out
+ * before `PR_FOOTER`, which ends every rendered body. A body that fits is
+ * returned as it is, with `omittedLines` 0.
+ */
+export const fitPullRequestBody = (body: string): { body: string; omittedLines: number } => {
+  if (body.length <= PULL_REQUEST_BODY_LIMIT || !body.endsWith(PR_FOOTER)) {
+    return { body, omittedLines: 0 };
+  }
+  const text = body.slice(0, -PR_FOOTER.length);
+  const note = (lines: number) =>
+    `\n\n> [!NOTE]\n> ${lines} more lines of this description are not shown, to stay within the size GitHub allows. The "Files changed" tab of this pull request lists every change, and the \`synced_files\` output of the workflow run lists every synced path.\n`;
+  // The note is measured with the largest count it can show, the line count of the whole text.
+  const budget = PULL_REQUEST_BODY_LIMIT - PR_FOOTER.length - note(text.split('\n').length).length;
+  const lineBreak = text.lastIndexOf('\n', budget);
+  // A single line longer than the budget is cut inside it, never between the halves of a surrogate pair.
+  const end = lineBreak >= 0 ? lineBreak : budget - (/[\uD800-\uDBFF]/.test(text[budget - 1] ?? '') ? 1 : 0);
+  const omittedLines = text.slice(end).replace(/^\n/, '').split('\n').length;
+  return { body: `${text.slice(0, end)}${note(omittedLines)}${PR_FOOTER}`, omittedLines };
+};
+
+/**
  * Compiles `pull_request.body` and checks it with the shapes a pull request
  * can have: one changed file synced to the same path, one synced to another
  * path, one deleted path, and all three. A syntax error or an unknown variable
@@ -542,11 +571,17 @@ export const syncRepository = async ({
   } catch (e) {
     throw new ContextError(`${id} - Render pull request error: `, e);
   }
+  const fitted = fitPullRequestBody(body);
+  if (fitted.omittedLines > 0) {
+    core.warning(
+      `${id}: the pull request body has ${body.length} characters, over the ${PULL_REQUEST_BODY_LIMIT} kept to stay within the size GitHub allows, so its last ${fitted.omittedLines} lines are not shown.`,
+    );
+  }
   const pr = await repo
     .createOrUpdatePullRequest({
       number: existingPr?.number ?? null,
       title: templates.pullRequestTitle,
-      body,
+      body: fitted.body,
       branch,
     })
     .catch(rethrow(`${id} - Create(Update) pull request error: `));

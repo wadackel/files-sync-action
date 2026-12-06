@@ -90,7 +90,7 @@ The main execution flow:
    - Create the branch when there is no PR
    - Commit files (force mode overwrites from base, otherwise from head), unless the existing PR head already has the synced content
    - List the changed paths (`compareCommits()`): the merge base comes from the compare endpoint, and the paths from recursive listings of the trees of the merge base and the commit (level by level, only where subtree SHAs differ, when GitHub cuts one short), since the compare file list shows a delete paired with an add as one rename and stops at 300 files
-   - Create/update PR, add labels/reviewers/assignees
+   - Create/update PR, cutting a rendered body over 60,000 characters at a line break (`fitPullRequestBody()`) since GitHub rejects one over 65,536; add labels/reviewers/assignees
    - Optionally merge PR based on merge configuration
 7. **Output**: Return PR URLs and synced file list
 

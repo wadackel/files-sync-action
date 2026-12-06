@@ -52530,7 +52530,7 @@ const run = async () => {
             return {
                 entry,
                 cfg,
-                branch: (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .renderBranchName */ .mL)({ config: cfg, index }),
+                templates: (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .renderPatternTemplates */ .Uj)({ config: cfg, index }),
                 repositories: (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .uniqueRepositories */ .Ay)({
                     index,
                     repositories: entry.repositories,
@@ -52538,14 +52538,14 @@ const run = async () => {
                 }),
             };
         });
-        (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .checkSyncBranches */ .YN)(patterns.flatMap(({ repositories, branch }, index) => repositories.map((name) => ({ index, name, branch }))));
+        (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .checkSyncBranches */ .YN)(patterns.flatMap(({ repositories, templates: { branch } }, index) => repositories.map((name) => ({ index, name, branch }))));
     }
     catch (e) {
         (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
         return 1;
     }
     const control = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .createFailureControl */ .o0)({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
-    for (const [i, { entry, cfg, branch, repositories }] of patterns.entries()) {
+    for (const [i, { entry, cfg, templates, repositories }] of patterns.entries()) {
         _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .info */ .pq('	');
         _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`patterns.${i} - merged config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .json */ .Pq)(cfg)}`);
         let files;
@@ -52596,7 +52596,7 @@ const run = async () => {
                     name,
                     index: i,
                     config: cfg,
-                    branch,
+                    templates,
                     files,
                     deleteFiles,
                     sign,
@@ -81510,7 +81510,7 @@ const buildCommitSignature = async (sign, tree, parent, message) => {
 __nccwpck_require__.d(__webpack_exports__, {
   YN: () => (/* binding */ checkSyncBranches),
   o0: () => (/* binding */ createFailureControl),
-  mL: () => (/* binding */ renderBranchName),
+  Uj: () => (/* binding */ renderPatternTemplates),
   pT: () => (/* binding */ resolveEntryConfig),
   sY: () => (/* binding */ syncRepository),
   Ay: () => (/* binding */ uniqueRepositories)
@@ -83417,14 +83417,95 @@ const renderIn = (context) => (template, data) => {
     }
 };
 /**
- * The branch a pattern synchronizes through. Its template data has nothing
- * about the target, so every repository of the pattern gets the same name.
+ * Compiles `pull_request.body` and checks it with one changed file, one
+ * deleted path, and both, the shapes a pull request can have, so that a syntax
+ * error or an unknown variable fails before anything is written, including
+ * one inside a loop over the files. Any other error of that check is left to
+ * the real render: `<%- changes[0].to %>` throws without a changed file, yet
+ * renders in every pull request that has one.
  */
-const renderBranchName = ({ config, index }) => renderIn(`patterns.${index} - Render branch name error: `)(config.branch.format, {
-    prefix: config.branch.prefix,
-    repository: convertValidBranchName(constants/* GH_REPOSITORY */.p$),
-    index,
-});
+const compilePullRequestBody = ({ template, index, }) => {
+    const context = `patterns.${index} - Render pull request error: `;
+    let render;
+    try {
+        render = ejs/* default */.A.compile(template);
+    }
+    catch (e) {
+        throw new errors/* ContextError */.af(context, e);
+    }
+    const renderBody = (data) => render({
+        github: constants/* GH_SERVER */.Ad,
+        repository: constants/* GH_REPOSITORY */.p$,
+        workflow: constants/* GH_WORKFLOW */.E_,
+        run: {
+            id: constants/* GH_RUN_ID */.Yv,
+            number: constants/* GH_RUN_NUMBER */._c,
+            url: `${constants/* GH_SERVER */.Ad}/${constants/* GH_REPOSITORY */.p$}/actions/runs/${constants/* GH_RUN_ID */.Yv}`,
+        },
+        ...data,
+        index,
+    });
+    const change = { from: 'a.txt', to: 'a.txt' };
+    const deletion = { path: 'b.txt' };
+    for (const sample of [
+        { changes: [change], deleted: [] },
+        { changes: [], deleted: [deletion] },
+        { changes: [change], deleted: [deletion] },
+    ]) {
+        try {
+            renderBody(sample);
+        }
+        catch (e) {
+            if (e instanceof ReferenceError) {
+                throw new errors/* ContextError */.af(context, e);
+            }
+        }
+    }
+    return renderBody;
+};
+/**
+ * Renders the templates of a pattern before any repository is written to, so
+ * that a template error leaves every repository untouched. Their data has
+ * nothing about the target, so every repository of the pattern gets the same
+ * result. Only the pull request body needs the changes, which are known once
+ * the files are committed: it is compiled here and rendered later.
+ */
+const renderPatternTemplates = ({ config, index }) => {
+    const branch = renderIn(`patterns.${index} - Render branch name error: `)(config.branch.format, {
+        prefix: config.branch.prefix,
+        repository: convertValidBranchName(constants/* GH_REPOSITORY */.p$),
+        index,
+    });
+    const renderCommitMessage = renderIn(`patterns.${index} - Render commit message error: `);
+    const commitMessage = renderCommitMessage(config.commit.format, {
+        prefix: config.commit.prefix,
+        subject: renderCommitMessage(config.commit.subject, { repository: constants/* GH_REPOSITORY */.p$, index }),
+        repository: constants/* GH_REPOSITORY */.p$,
+        index,
+    });
+    const pullRequestTitle = renderIn(`patterns.${index} - Render pull request error: `)(config.pull_request.title, {
+        repository: constants/* GH_REPOSITORY */.p$,
+        index,
+    });
+    const renderPullRequestBody = compilePullRequestBody({
+        template: [config.pull_request.body, constants/* PR_FOOTER */.lz].join('\n'),
+        index,
+    });
+    const { mode, commit: cc } = config.pull_request.merge;
+    let mergeCommit = null;
+    if (mode !== 'disabled' && cc.format) {
+        const renderMergeMessage = renderIn(`patterns.${index} - Render merge commit message error: `);
+        const message = renderMergeMessage(cc.format, {
+            prefix: cc.prefix ?? '',
+            subject: cc.subject ? renderMergeMessage(cc.subject, { repository: constants/* GH_REPOSITORY */.p$, index }) : '',
+            repository: constants/* GH_REPOSITORY */.p$,
+            index,
+        });
+        // Merge commit specifically needs headline to be separate
+        mergeCommit = splitCommitMessage(message);
+    }
+    return { branch, commitMessage, pullRequestTitle, renderPullRequestBody, mergeCommit };
+};
 const parseConfiguredRepository = (name) => {
     const parsed = (0,config/* parseRepositoryName */.$M)(name);
     if (parsed === undefined) {
@@ -83530,8 +83611,9 @@ const commitUnlessSynced = async ({ repo, head, parent, files, deleteFiles, ...p
  * null. Without a pull request, when the base branch already has the synced
  * content, returns null without writing anything.
  */
-const syncRepository = async ({ repo, name, index, config: cfg, branch, files, deleteFiles, sign, }) => {
+const syncRepository = async ({ repo, name, index, config: cfg, templates, files, deleteFiles, sign, }) => {
     const id = `patterns.${index} ${name}`;
+    const { branch, commitMessage: message } = templates;
     (0,log/* info */.pq)('Repository', name);
     (0,log/* info */.pq)('Branch', branch);
     // Find existing PR
@@ -83539,16 +83621,6 @@ const syncRepository = async ({ repo, name, index, config: cfg, branch, files, d
         .findExistingPullRequestByBranch(branch)
         .catch((0,errors/* rethrow */.AL)(`${id} - Find existing pull request error: `));
     core/* debug */.Yz(`existing pull request: ${(0,log/* json */.Pq)(existingPr)}`);
-    const renderCommitMessage = renderIn(`${id} - Render commit message error: `);
-    const message = renderCommitMessage(cfg.commit.format, {
-        prefix: cfg.commit.prefix,
-        subject: renderCommitMessage(cfg.commit.subject, {
-            repository: constants/* GH_REPOSITORY */.p$,
-            index,
-        }),
-        repository: constants/* GH_REPOSITORY */.p$,
-        index,
-    });
     const commitFiles = files.map((file) => ({
         path: file.to,
         mode: file.mode,
@@ -83643,23 +83715,9 @@ const syncRepository = async ({ repo, name, index, config: cfg, branch, files, d
         return null;
     }
     // Create Pull Request
-    const renderPullRequest = renderIn(`${id} - Render pull request error: `);
-    const pr = await repo
-        .createOrUpdatePullRequest({
-        number: existingPr?.number ?? null,
-        title: renderPullRequest(cfg.pull_request.title, {
-            repository: constants/* GH_REPOSITORY */.p$,
-            index,
-        }),
-        body: renderPullRequest([cfg.pull_request.body, constants/* PR_FOOTER */.lz].join('\n'), {
-            github: constants/* GH_SERVER */.Ad,
-            repository: constants/* GH_REPOSITORY */.p$,
-            workflow: constants/* GH_WORKFLOW */.E_,
-            run: {
-                id: constants/* GH_RUN_ID */.Yv,
-                number: constants/* GH_RUN_NUMBER */._c,
-                url: `${constants/* GH_SERVER */.Ad}/${constants/* GH_REPOSITORY */.p$}/actions/runs/${constants/* GH_RUN_ID */.Yv}`,
-            },
+    let body;
+    try {
+        body = templates.renderPullRequestBody({
             changes: diff
                 .filter((d) => d.status !== 'removed')
                 .map((d) => ({
@@ -83671,8 +83729,16 @@ const syncRepository = async ({ repo, name, index, config: cfg, branch, files, d
                 .map((d) => ({
                 path: d.filename,
             })),
-            index,
-        }),
+        });
+    }
+    catch (e) {
+        throw new errors/* ContextError */.af(`${id} - Render pull request error: `, e);
+    }
+    const pr = await repo
+        .createOrUpdatePullRequest({
+        number: existingPr?.number ?? null,
+        title: templates.pullRequestTitle,
+        body,
         branch,
     })
         .catch((0,errors/* rethrow */.AL)(`${id} - Create(Update) pull request error: `));
@@ -83709,34 +83775,13 @@ const syncRepository = async ({ repo, name, index, config: cfg, branch, files, d
     // Merge
     const mergeCfg = cfg.pull_request.merge;
     if (mergeCfg.mode !== 'disabled') {
-        // Prepare message
-        let commitHeadline = null;
-        let commitBody = null;
-        const cc = mergeCfg.commit;
-        if (cc.format) {
-            const renderMergeMessage = renderIn(`${id} - Render merge commit message error: `);
-            const message = renderMergeMessage(cc.format, {
-                prefix: cc.prefix ?? '',
-                subject: cc.subject
-                    ? renderMergeMessage(cc.subject, {
-                        repository: constants/* GH_REPOSITORY */.p$,
-                        index,
-                    })
-                    : '',
-                repository: constants/* GH_REPOSITORY */.p$,
-                index,
-            });
-            // Merge commit specifically needs headline to be separate
-            ({ headline: commitHeadline, body: commitBody } = splitCommitMessage(message));
-        }
-        // Run merge
         const mergeRes = await repo
             .mergePullRequest({
             number: pr.number,
             mode: mergeCfg.mode,
             strategy: mergeCfg.strategy,
-            commitHeadline,
-            commitBody,
+            commitHeadline: templates.mergeCommit?.headline ?? null,
+            commitBody: templates.mergeCommit?.body ?? null,
         })
             .catch((0,errors/* rethrow */.AL)(`${id} - PR merge error: `));
         (0,log/* info */.pq)('Pull Request Merge', mergeRes);

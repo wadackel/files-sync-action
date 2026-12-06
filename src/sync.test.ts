@@ -16,7 +16,7 @@ import type { CommitSignature } from './signing.js';
 import {
   checkSyncBranches,
   createFailureControl,
-  renderBranchName,
+  renderPatternTemplates,
   resolveEntryConfig,
   syncRepository,
   uniqueRepositories,
@@ -102,6 +102,9 @@ const createRepo = (overrides: Partial<GitHubRepository> = {}): GitHubRepository
   ...overrides,
 });
 
+const configOf = (pattern: Omit<PatternConfig, 'files' | 'repositories'> = {}) =>
+  resolveEntryConfig(undefined, { files: [], repositories: [], ...pattern });
+
 const params = (
   repo: GitHubRepository,
   pattern: Omit<PatternConfig, 'files' | 'repositories'> = {},
@@ -109,8 +112,8 @@ const params = (
   repo,
   name: 'owner/repo',
   index: 0,
-  config: resolveEntryConfig(undefined, { files: [], repositories: [], ...pattern }),
-  branch: BRANCH,
+  config: configOf(pattern),
+  templates: renderPatternTemplates({ config: configOf(pattern), index: 0 }),
   files: [
     { from: 'a.txt', to: 'a.txt', mode: '100644', content: Buffer.from('a') },
     { from: 'shared/b.txt', to: 'out/b.txt', mode: '100755', content: Buffer.from('b') },
@@ -775,33 +778,128 @@ test('names the pattern, the repository and the step in the error of a failed st
   expect(repo.commit).not.toHaveBeenCalled();
 });
 
-test('names the pattern, the repository and the template in the error of a failed render', async () => {
+test('names the pattern, the repository and the template when the pull request body fails on the real changes', async () => {
   const repo = createRepo();
 
-  const error = await syncRepository(params(repo, { pull_request: { title: '<%- missing %>' } })).catch(
+  // Only two files change, so the third is missing. The startup check, with one changed file,
+  // gets a TypeError here and leaves it to this render.
+  const error = await syncRepository(params(repo, { pull_request: { body: '<%- changes[2].to %>' } })).catch(
     (e: unknown) => e,
   );
 
   expect(error).toBeInstanceOf(ContextError);
-  expect(error).toMatchObject({
-    message:
-      'patterns.0 owner/repo - Render pull request error: ReferenceError: ejs:1\n >> 1| <%- missing %>\n\nmissing is not defined',
-  });
+  expect((error as ContextError).message).toMatch(/^patterns\.0 owner\/repo - Render pull request error: TypeError: /);
   expect(repo.createOrUpdatePullRequest).not.toHaveBeenCalled();
 });
 
-test('renders the branch name of a pattern from the source repository and the index', () => {
-  const config = resolveEntryConfig({ branch: { prefix: 'sync' } }, { files: [], repositories: [] });
+test('renders the templates of a pattern from the source repository and the index', () => {
+  const templates = renderPatternTemplates({
+    config: resolveEntryConfig(
+      { branch: { prefix: 'sync' }, commit: { prefix: 'build' } },
+      {
+        files: [],
+        repositories: [],
+        pull_request: {
+          title: 'Sync <%- index %> from <%- repository %>',
+          body: '<%- workflow %>#<%- run.number %>: <%- changes.map((c) => c.to).join() %>',
+          merge: { mode: 'auto', commit: { format: '<%- subject %>\n\n<%- index %>', subject: '<%- repository %>' } },
+        },
+      },
+    ),
+    index: 2,
+  });
 
-  expect(renderBranchName({ config, index: 2 })).toBe('sync/source-repo-2');
+  expect(templates).toMatchObject({
+    branch: 'sync/source-repo-2',
+    commitMessage: 'build: sync files with `source/repo`',
+    pullRequestTitle: 'Sync 2 from source/repo',
+    mergeCommit: { headline: 'source/repo', body: '\n2' },
+  });
+  expect(templates.renderPullRequestBody({ changes: [{ from: 'a', to: 'b' }], deleted: [] })).toMatch(/^Sync#7: b\n/);
 });
 
-test('names the pattern and the template in the error of a failed branch name render', () => {
-  const config = resolveEntryConfig(undefined, { files: [], repositories: [], branch: { format: '<%- missing %>' } });
+test.each([
+  { name: 'branch.format', pattern: { branch: { format: '<%- missing %>' } }, step: 'branch name' },
+  { name: 'commit.subject', pattern: { commit: { subject: '<% if ( %>' } }, step: 'commit message' },
+  { name: 'commit.format', pattern: { commit: { format: '<%- missing %>' } }, step: 'commit message' },
+  {
+    name: 'a syntax error in pull_request.title',
+    pattern: { pull_request: { title: '<% if ( %>' } },
+    step: 'pull request',
+  },
+  {
+    name: 'an unknown variable in pull_request.title',
+    pattern: { pull_request: { title: '<%- missing %>' } },
+    step: 'pull request',
+  },
+  {
+    name: 'a syntax error in pull_request.body',
+    pattern: { pull_request: { body: '<% if ( %>' } },
+    step: 'pull request',
+  },
+  {
+    name: 'an unknown variable in pull_request.body',
+    pattern: { pull_request: { body: '<%- missing.x %>' } },
+    step: 'pull request',
+  },
+  {
+    name: 'an unknown variable in a loop over the changes of pull_request.body',
+    pattern: { pull_request: { body: '<% for (const file of changes) { %><%- flie.to %><% } %>' } },
+    step: 'pull request',
+  },
+  {
+    name: 'an unknown variable used only when pull_request.body has deleted paths',
+    pattern: { pull_request: { body: '<% if (deleted.length) { %><%- typo %><% } %>' } },
+    step: 'pull request',
+  },
+  {
+    name: 'merge.commit.format',
+    pattern: { pull_request: { merge: { mode: 'immediate', commit: { format: '<%- missing.x %>' } } } },
+    step: 'merge commit message',
+  },
+  {
+    name: 'merge.commit.subject',
+    pattern: { pull_request: { merge: { mode: 'auto', commit: { format: '<%- subject %>', subject: '<% if ( %>' } } } },
+    step: 'merge commit message',
+  },
+] satisfies { name: string; pattern: Omit<PatternConfig, 'files' | 'repositories'>; step: string }[])(
+  'names the pattern and the template when $name fails to render before anything is written',
+  ({ pattern, step }) => {
+    expect(() => renderPatternTemplates({ config: configOf(pattern), index: 1 })).toThrow(
+      new RegExp(`^patterns\\.1 - Render ${step} error: (SyntaxError|ReferenceError): `),
+    );
+  },
+);
 
-  expect(() => renderBranchName({ config, index: 1 })).toThrow(
-    /^patterns\.1 - Render branch name error: ReferenceError: .*missing is not defined$/s,
+test.each([
+  { name: 'fails only without changes', body: 'first: <%- changes[0].to %>' },
+  {
+    name: 'reads an unknown variable only when nothing changed',
+    body: '<%- changes.length || deleted.length ? `first: ${changes[0].to}` : notDefined %>',
+  },
+])('leaves to the real render a pull request body that $name', ({ body }) => {
+  const templates = renderPatternTemplates({ config: configOf({ pull_request: { body } }), index: 0 });
+
+  expect(templates.renderPullRequestBody({ changes: [{ from: 'x.txt', to: 'x.txt' }], deleted: [] })).toMatch(
+    /^first: x\.txt\n/,
   );
+});
+
+test('renders no merge commit message when the merge is disabled or has no format', () => {
+  const broken = { format: '<%- missing.x %>' };
+
+  expect(
+    renderPatternTemplates({
+      config: configOf({ pull_request: { merge: { mode: 'disabled', commit: broken } } }),
+      index: 0,
+    }).mergeCommit,
+  ).toBeNull();
+  expect(
+    renderPatternTemplates({
+      config: configOf({ pull_request: { merge: { mode: 'immediate', commit: { subject: 'x' } } } }),
+      index: 0,
+    }).mergeCommit,
+  ).toBeNull();
 });
 
 test.each([

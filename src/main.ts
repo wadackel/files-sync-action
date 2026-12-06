@@ -10,11 +10,12 @@ import { loadCommitSignature, type CommitSignature } from './signing.js';
 import {
   checkSyncBranches,
   createFailureControl,
-  renderBranchName,
+  renderPatternTemplates,
   resolveEntryConfig,
   syncRepository,
   uniqueRepositories,
   type EntryConfig,
+  type PatternTemplates,
   type SyncFile,
 } from './sync.js';
 
@@ -54,14 +55,14 @@ const run = async (): Promise<number> => {
   const prUrls = new Set<string>();
   const syncedFiles = new Set<string>();
 
-  let patterns: { entry: PatternConfig; cfg: EntryConfig; branch: string; repositories: string[] }[];
+  let patterns: { entry: PatternConfig; cfg: EntryConfig; templates: PatternTemplates; repositories: string[] }[];
   try {
     patterns = config.patterns.map((entry, index) => {
       const cfg = resolveEntryConfig(settings, entry);
       return {
         entry,
         cfg,
-        branch: renderBranchName({ config: cfg, index }),
+        templates: renderPatternTemplates({ config: cfg, index }),
         repositories: uniqueRepositories({
           index,
           repositories: entry.repositories,
@@ -70,7 +71,9 @@ const run = async (): Promise<number> => {
       };
     });
     checkSyncBranches(
-      patterns.flatMap(({ repositories, branch }, index) => repositories.map((name) => ({ index, name, branch }))),
+      patterns.flatMap(({ repositories, templates: { branch } }, index) =>
+        repositories.map((name) => ({ index, name, branch })),
+      ),
     );
   } catch (e) {
     logFailure(e, core.setFailed);
@@ -79,7 +82,7 @@ const run = async (): Promise<number> => {
 
   const control = createFailureControl({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
 
-  for (const [i, { entry, cfg, branch, repositories }] of patterns.entries()) {
+  for (const [i, { entry, cfg, templates, repositories }] of patterns.entries()) {
     core.info('	');
 
     core.debug(`patterns.${i} - merged config: ${json(cfg)}`);
@@ -140,7 +143,7 @@ const run = async (): Promise<number> => {
           name,
           index: i,
           config: cfg,
-          branch,
+          templates,
           files,
           deleteFiles,
           sign,

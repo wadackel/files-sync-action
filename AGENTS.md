@@ -84,7 +84,7 @@ The main execution flow:
 4. **Repository Operations**: For each target repository (`syncRepository()` in `src/sync.ts`):
    - Initialize repository and find/create branch
    - Find existing PR or create new branch
-   - Commit files (force mode overwrites from base, otherwise from head)
+   - Commit files (force mode overwrites from base, otherwise from head), unless the existing PR head already has the synced content
    - Compare commits to detect changes
    - Create/update PR, add labels/reviewers/assignees
    - Optionally merge PR based on merge configuration

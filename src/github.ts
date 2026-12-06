@@ -70,6 +70,11 @@ export type Commit = {
   sha: string;
 };
 
+export type GitCommit = Commit & {
+  tree: string;
+  parents: string[];
+};
+
 export type CommitFileMode = '100644' | '100755' | '040000' | '160000' | '120000';
 
 export type CommitFile = {
@@ -98,11 +103,16 @@ export type CommitSignature = {
   passphrase: string;
 };
 
-export type GitHubRepositoryCommitParams = {
+export type GitHubRepositoryCreateTreeParams = {
   parent: string;
-  branch: string;
   files: CommitFile[];
   deleteFiles: CommitDeleteFile[];
+};
+
+export type GitHubRepositoryCommitParams = {
+  parent: string;
+  tree: string;
+  branch: string;
   message: string;
   force: boolean;
   sign: CommitSignature | null;
@@ -135,6 +145,10 @@ export type GitHubRepository = {
   name: string;
   createBranch: (name: string) => Promise<Branch>;
   deleteBranch: (name: string) => Promise<void>;
+  /** Creates the tree of `parent` with the files written and deleted, and returns its SHA. */
+  createTree: (params: GitHubRepositoryCreateTreeParams) => Promise<string>;
+  getCommit: (sha: string) => Promise<GitCommit>;
+  /** Creates a commit of `tree` on `parent` and moves `branch` to it. */
   commit: (params: GitHubRepositoryCommitParams) => Promise<Commit>;
   compareCommits: (base: string, head: string) => Promise<CommitDiffEntry[]>;
   findExistingPullRequestByBranch: (branch: string) => Promise<PullRequest | null>;
@@ -342,8 +356,7 @@ const createGitHubRepository = async ({ octokit, name }: CreateGitHubRepositoryP
       });
     },
 
-    commit: async ({ parent, branch, files, deleteFiles, message, force, sign }) => {
-      // create tree
+    createTree: async ({ parent, files, deleteFiles }) => {
       const { data: tree } = await octokit.rest.git.createTree({
         ...defaults,
         base_tree: parent,
@@ -409,13 +422,30 @@ const createGitHubRepository = async ({ octokit, name }: CreateGitHubRepositoryP
         tree: updatedTreeItems,
       });
 
-      // commit
+      return newTree.sha;
+    },
+
+    getCommit: async (sha) => {
+      const { data: commit } = await octokit.rest.git.getCommit({
+        ...defaults,
+        commit_sha: sha,
+      });
+
+      return {
+        sha: commit.sha,
+        message: commit.message,
+        tree: commit.tree.sha,
+        parents: commit.parents.map((p) => p.sha),
+      };
+    },
+
+    commit: async ({ parent, tree, branch, message, force, sign }) => {
       const { data: commit } = await octokit.rest.git.createCommit({
         ...defaults,
-        tree: newTree.sha,
+        tree,
         message,
         parents: [parent],
-        ...(sign !== null ? await buildCommitSignature(sign, newTree.sha, parent, message) : {}),
+        ...(sign !== null ? await buildCommitSignature(sign, tree, parent, message) : {}),
       });
 
       if (sign !== null && commit.verification?.verified !== true) {

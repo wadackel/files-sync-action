@@ -83459,8 +83459,7 @@ const createGitHubRepository = async ({ octokit, name }) => {
                 ref: `heads/${name}`,
             });
         },
-        commit: async ({ parent, branch, files, deleteFiles, message, force, sign }) => {
-            // create tree
+        createTree: async ({ parent, files, deleteFiles }) => {
             const { data: tree } = await octokit.rest.git.createTree({
                 ...defaults,
                 base_tree: parent,
@@ -83515,13 +83514,27 @@ const createGitHubRepository = async ({ octokit, name }) => {
                 base_tree: tree.sha,
                 tree: updatedTreeItems,
             });
-            // commit
+            return newTree.sha;
+        },
+        getCommit: async (sha) => {
+            const { data: commit } = await octokit.rest.git.getCommit({
+                ...defaults,
+                commit_sha: sha,
+            });
+            return {
+                sha: commit.sha,
+                message: commit.message,
+                tree: commit.tree.sha,
+                parents: commit.parents.map((p) => p.sha),
+            };
+        },
+        commit: async ({ parent, tree, branch, message, force, sign }) => {
             const { data: commit } = await octokit.rest.git.createCommit({
                 ...defaults,
-                tree: newTree.sha,
+                tree,
                 message,
                 parents: [parent],
-                ...(sign !== null ? await buildCommitSignature(sign, newTree.sha, parent, message) : {}),
+                ...(sign !== null ? await buildCommitSignature(sign, tree, parent, message) : {}),
             });
             if (sign !== null && commit.verification?.verified !== true) {
                 throw new Error(`Commit signature verification failed: ${commit.verification?.reason ?? 'no verification result'}`);
@@ -85800,6 +85813,23 @@ const renderIn = (context) => (template, data) => {
     }
 };
 /**
+ * Commits the files onto `parent` and moves the branch to the commit, unless
+ * the existing pull request's head is already what that would produce: with
+ * `force`, a commit of the same tree on the base; without it, the same tree.
+ * Then nothing is pushed, and the head is returned with `created: false`.
+ */
+const commitUnlessSynced = async ({ repo, existingPr, parent, files, deleteFiles, ...params }) => {
+    const tree = await repo.createTree({ parent, files, deleteFiles });
+    if (existingPr !== null) {
+        const head = await repo.getCommit(existingPr.head.sha);
+        const onBase = head.parents.length === 1 && head.parents[0] === existingPr.base.sha;
+        if (head.tree === tree && (!params.force || onBase)) {
+            return { commit: head, created: false };
+        }
+    }
+    return { commit: await repo.commit({ ...params, parent, tree }), created: true };
+};
+/**
  * Commits the files to the pattern's branch of one repository and opens or
  * updates its pull request. When the branch ends up with no difference from
  * the base, closes the existing pull request, deletes the branch, and returns
@@ -85837,19 +85867,23 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
     (0,log/* info */.pq)('Branch SHA', parent);
     // Commit files
     const renderCommitMessage = renderIn(`${id} - Render commit message error: `);
-    const commit = await repo
-        .commit({
-        parent,
-        branch,
-        message: renderCommitMessage(cfg.commit.format, {
-            prefix: cfg.commit.prefix,
-            subject: renderCommitMessage(cfg.commit.subject, {
-                repository: constants/* GH_REPOSITORY */.p$,
-                index,
-            }),
+    const message = renderCommitMessage(cfg.commit.format, {
+        prefix: cfg.commit.prefix,
+        subject: renderCommitMessage(cfg.commit.subject, {
             repository: constants/* GH_REPOSITORY */.p$,
             index,
         }),
+        repository: constants/* GH_REPOSITORY */.p$,
+        index,
+    });
+    const { commit, created } = await commitUnlessSynced({
+        repo,
+        existingPr,
+        parent,
+        branch,
+        message,
+        force: cfg.pull_request.force,
+        sign,
         files: files.map((file) => ({
             path: file.to,
             mode: file.mode,
@@ -85861,16 +85895,18 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
             type: deleteFile.type === 'directory' ? 'tree' : 'blob',
             sha: null,
         })),
-        force: cfg.pull_request.force,
-        sign,
-    })
-        .catch((e) => {
+    }).catch((e) => {
         core/* info */.pq('If pushing to .github/workflows, make sure the github token has the "workflow" scope. See: https://github.com/wadackel/files-sync-action?tab=readme-ov-file#authentication');
         return (0,errors/* rethrow */.AL)(`${id} - Commit error: `)(e);
     });
     core/* debug */.Yz(`commit: ${(0,log/* json */.Pq)(commit)}`);
     (0,log/* info */.pq)('Commit SHA', commit.sha);
-    (0,log/* info */.pq)('Commit', `"${commit.message}"`);
+    if (created) {
+        (0,log/* info */.pq)('Commit', `"${commit.message}"`);
+    }
+    else {
+        (0,log/* info */.pq)('Commit', 'Skipped — the pull request branch already has the synced content.');
+    }
     const diff = await repo
         .compareCommits(existingPr !== null ? existingPr.base.sha : parent, commit.sha)
         .catch((0,errors/* rethrow */.AL)(`${id} - Compare commits error: `));

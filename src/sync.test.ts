@@ -35,6 +35,9 @@ const createRepo = (overrides: Partial<GitHubRepository> = {}): GitHubRepository
   findExistingPullRequestByBranch: vi.fn(async () => null),
   createBranch: vi.fn(async (name: string) => ({ name, sha: 'branch-sha' })),
   deleteBranch: vi.fn(async () => {}),
+  createTree: vi.fn(async () => 'new-tree'),
+  // The head of the existing pull request, from a run whose content differed.
+  getCommit: vi.fn(async (sha: string) => ({ sha, message: 'previous sync', tree: 'old-tree', parents: ['base-sha'] })),
   commit: vi.fn<GitHubRepository['commit']>(async ({ message }) => ({ sha: 'commit-sha', message })),
   compareCommits: vi.fn(async () => [
     { status: 'added', filename: 'a.txt' },
@@ -90,10 +93,8 @@ test('creates a branch, commits onto it, and opens a pull request when none exis
 
   expect(repo.findExistingPullRequestByBranch).toHaveBeenCalledWith(BRANCH);
   expect(repo.createBranch).toHaveBeenCalledWith(BRANCH);
-  expect(repo.commit).toHaveBeenCalledWith({
+  expect(repo.createTree).toHaveBeenCalledWith({
     parent: 'branch-sha',
-    branch: BRANCH,
-    message: 'chore: sync files with `source/repo`',
     files: [
       { path: 'a.txt', mode: '100644', content: 'a' },
       { path: 'out/b.txt', mode: '100755', content: 'b' },
@@ -102,6 +103,13 @@ test('creates a branch, commits onto it, and opens a pull request when none exis
       { path: 'old.txt', mode: '100644', type: 'blob', sha: null },
       { path: 'old-dir', mode: '040000', type: 'tree', sha: null },
     ],
+  });
+  expect(repo.getCommit).not.toHaveBeenCalled();
+  expect(repo.commit).toHaveBeenCalledWith({
+    parent: 'branch-sha',
+    tree: 'new-tree',
+    branch: BRANCH,
+    message: 'chore: sync files with `source/repo`',
     force: true,
     sign: null,
   });
@@ -129,6 +137,7 @@ test('creates a branch, commits onto it, and opens a pull request when none exis
     Branch: BRANCH,
     'Branch SHA': 'branch-sha',
     'Commit SHA': 'commit-sha',
+    Commit: '"chore: sync files with `source/repo`"',
     'Changed Files': '3',
     'Pull Request': 'https://github.com/owner/repo/pull/13',
     Labels: 'None',
@@ -147,12 +156,99 @@ test.each([
   const result = await syncRepository(params(repo, { pull_request: { force } }));
 
   expect(repo.createBranch).not.toHaveBeenCalled();
-  expect(repo.commit).toHaveBeenCalledWith(expect.objectContaining({ parent, branch: BRANCH, force }));
+  expect(repo.createTree).toHaveBeenCalledWith(expect.objectContaining({ parent }));
+  expect(repo.getCommit).toHaveBeenCalledWith('head-sha');
+  expect(repo.commit).toHaveBeenCalledWith(
+    expect.objectContaining({ parent, tree: 'new-tree', branch: BRANCH, force }),
+  );
   // The diff is always taken against the base, so commits already on the branch count.
   expect(repo.compareCommits).toHaveBeenCalledWith('base-sha', 'commit-sha');
   expect(repo.createOrUpdatePullRequest).toHaveBeenCalledWith(expect.objectContaining({ number: 12, branch: BRANCH }));
   expect(result?.pullRequestUrl).toBe('https://github.com/owner/repo/pull/12');
   expect(infoLog()).toMatchObject({ 'Existing Pull Request': existingPr.html_url, 'Branch SHA': parent });
+});
+
+test.each([
+  { force: true, parents: ['base-sha'] },
+  // Without force, the commits on the branch are kept, so the head's parent does not matter.
+  { force: false, parents: ['earlier-sync-sha'] },
+])(
+  'with force: $force, pushes nothing when the head already has the synced content, and still updates and merges the pull request',
+  async ({ force, parents }) => {
+    const repo = createRepo({
+      findExistingPullRequestByBranch: vi.fn(async () => existingPr),
+      getCommit: vi.fn(async (sha: string) => ({ sha, message: 'previous sync', tree: 'new-tree', parents })),
+    });
+
+    const result = await syncRepository(
+      params(repo, {
+        pull_request: {
+          force,
+          labels: ['sync'],
+          reviewers: ['@alice'],
+          assignees: ['@bob'],
+          merge: { mode: 'immediate' },
+        },
+      }),
+    );
+
+    expect(repo.commit).not.toHaveBeenCalled();
+    expect(repo.compareCommits).toHaveBeenCalledWith('base-sha', 'head-sha');
+    expect(repo.closePullRequest).not.toHaveBeenCalled();
+    expect(repo.createOrUpdatePullRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 12, branch: BRANCH }),
+    );
+    expect(repo.addPullRequestLabels).toHaveBeenCalledWith(12, ['sync']);
+    expect(repo.addPullRequestReviewers).toHaveBeenCalledWith(12, ['@alice']);
+    expect(repo.addPullRequestAssignees).toHaveBeenCalledWith(12, ['@bob']);
+    expect(repo.mergePullRequest).toHaveBeenCalledWith(expect.objectContaining({ number: 12, mode: 'immediate' }));
+    expect(result).toEqual({
+      pullRequestUrl: 'https://github.com/owner/repo/pull/12',
+      syncedFiles: ['a.txt', 'out/b.txt', 'old.txt'],
+    });
+    expect(infoLog()).toMatchObject({
+      'Commit SHA': 'head-sha',
+      Commit: 'Skipped — the pull request branch already has the synced content.',
+      Status: 'Complete',
+    });
+  },
+);
+
+test.each([
+  { name: 'someone added a commit on top of the sync commit', parents: ['someone-else-sha'] },
+  { name: 'the head is a merge commit', parents: ['base-sha', 'main-sha'] },
+])('with force: true, overwrites the branch when $name, even with the same tree', async ({ parents }) => {
+  const repo = createRepo({
+    findExistingPullRequestByBranch: vi.fn(async () => existingPr),
+    getCommit: vi.fn(async (sha: string) => ({ sha, message: 'previous sync', tree: 'new-tree', parents })),
+  });
+
+  await syncRepository(params(repo, { pull_request: { force: true } }));
+
+  expect(repo.commit).toHaveBeenCalledWith(
+    expect.objectContaining({ parent: 'base-sha', tree: 'new-tree', force: true }),
+  );
+  expect(repo.compareCommits).toHaveBeenCalledWith('base-sha', 'commit-sha');
+});
+
+test('closes the existing pull request without pushing when its head already has the synced content and no diff', async () => {
+  const repo = createRepo({
+    findExistingPullRequestByBranch: vi.fn(async () => existingPr),
+    getCommit: vi.fn(async (sha: string) => ({
+      sha,
+      message: 'previous sync',
+      tree: 'new-tree',
+      parents: ['base-sha'],
+    })),
+    compareCommits: vi.fn(async () => []),
+  });
+
+  const result = await syncRepository(params(repo));
+
+  expect(repo.commit).not.toHaveBeenCalled();
+  expect(repo.closePullRequest).toHaveBeenCalledWith(12);
+  expect(repo.deleteBranch).toHaveBeenCalledWith(BRANCH);
+  expect(result).toBeNull();
 });
 
 test('closes the existing pull request and deletes its branch when the diff against the base became empty', async () => {

@@ -98474,6 +98474,7 @@ const keys = [
     ['gpg_email', false],
     ['gpg_private_key', false],
     ['gpg_passphrase', false],
+    ['continue_on_failure', true],
 ];
 const getInputs = () => {
     const inputs = Object.create(null);
@@ -98530,6 +98531,9 @@ __nccwpck_require__.a(module, async (__webpack_handle_async_dependencies__, __we
 
 const json = (input) => JSON.stringify(input, null, '  ');
 const info = (key, value) => _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq(`${key.padStart(21)}: ${value}`);
+// Pause applied after a repository fails, before moving on to the next one.
+const FAILURE_PAUSE_MS = 10_000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const run = async () => {
     const cwd = process.cwd();
     const inputs = (0,_inputs_js__WEBPACK_IMPORTED_MODULE_9__/* .getInputs */ .G)();
@@ -98552,6 +98556,9 @@ const run = async () => {
             passphrase: inputs.gpg_passphrase,
         };
     }
+    // `inputs` keeps every value as a raw string; getBooleanInput rejects anything
+    // that is not a YAML 1.2 boolean instead of treating it as false.
+    const continueOnFailure = _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .getBooleanInput */ .Vt('continue_on_failure');
     const config = await (0,_config_js__WEBPACK_IMPORTED_MODULE_6__/* .loadConfig */ .Z9)(inputs.config_file)();
     if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(config)) {
         _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`Load config error: ${inputs.config_file}#${config.left.message}`);
@@ -98562,6 +98569,9 @@ const run = async () => {
     const github = (0,_github_js__WEBPACK_IMPORTED_MODULE_8__/* .createGitHub */ .C)(inputs);
     const prUrls = new Set();
     const syncedFiles = new Set();
+    // With `continue_on_failure`, repositories whose synchronization failed;
+    // retried once after every other repository has been processed.
+    const failures = [];
     for (const [i, entry] of config.right.patterns.entries()) {
         _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('	');
         const cfg = (0,_utils_js__WEBPACK_IMPORTED_MODULE_10__/* .merge */ .h1)(_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .defaultEntryConfig */ .k5, (0,_utils_js__WEBPACK_IMPORTED_MODULE_10__/* .merge */ .h1)({
@@ -98653,235 +98663,260 @@ const run = async () => {
         for (const name of entry.repositories) {
             _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('	');
             const id = `patterns.${i} ${name}`;
-            const repository = await github.initializeRepository(name)();
-            if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(repository)) {
-                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Repository initializing error: ${repository.left.message}`);
-                return 1;
-            }
-            const repo = repository.right;
-            const branch = ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.branch.format, {
-                prefix: cfg.branch.prefix,
-                repository: (0,_utils_js__WEBPACK_IMPORTED_MODULE_10__/* .convertValidBranchName */ .vH)(_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$),
-                index: i,
-            });
-            info('Repository', name);
-            info('Branch', branch);
-            // Find existing PR
-            const existingPr = await repo.findExistingPullRequestByBranch(branch)();
-            if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(existingPr)) {
-                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Find existing pull request error: ${existingPr.left.message}`);
-                return 1;
-            }
-            _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`existing pull request: ${json(existingPr.right)}`);
-            // Get parent SHA
-            let parent;
-            if (existingPr.right !== null) {
-                if (cfg.pull_request.force) {
-                    parent = existingPr.right.base.sha;
+            const sync = async () => {
+                const repository = await github.initializeRepository(name)();
+                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(repository)) {
+                    throw new Error(`${id} - Repository initializing error: ${repository.left.message}`);
+                }
+                const repo = repository.right;
+                const branch = ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.branch.format, {
+                    prefix: cfg.branch.prefix,
+                    repository: (0,_utils_js__WEBPACK_IMPORTED_MODULE_10__/* .convertValidBranchName */ .vH)(_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$),
+                    index: i,
+                });
+                info('Repository', name);
+                info('Branch', branch);
+                // Find existing PR
+                const existingPr = await repo.findExistingPullRequestByBranch(branch)();
+                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(existingPr)) {
+                    throw new Error(`${id} - Find existing pull request error: ${existingPr.left.message}`);
+                }
+                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`existing pull request: ${json(existingPr.right)}`);
+                // Get parent SHA
+                let parent;
+                if (existingPr.right !== null) {
+                    if (cfg.pull_request.force) {
+                        parent = existingPr.right.base.sha;
+                    }
+                    else {
+                        parent = existingPr.right.head.sha;
+                    }
+                    info('Existing Pull Request', existingPr.right.html_url);
                 }
                 else {
-                    parent = existingPr.right.head.sha;
+                    const b = await repo.createBranch(branch)();
+                    if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(b)) {
+                        throw new Error(`${id} - Create branch error: ${b.left.message}`);
+                    }
+                    parent = b.right.sha;
                 }
-                info('Existing Pull Request', existingPr.right.html_url);
-            }
-            else {
-                const b = await repo.createBranch(branch)();
-                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(b)) {
-                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Create branch error: ${b.left.message}`);
-                    return 1;
-                }
-                parent = b.right.sha;
-            }
-            info('Branch SHA', parent);
-            // Commit files
-            const commit = await repo.commit({
-                parent,
-                branch,
-                message: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.commit.format, {
-                    prefix: cfg.commit.prefix,
-                    subject: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.commit.subject, {
+                info('Branch SHA', parent);
+                // Commit files
+                const commit = await repo.commit({
+                    parent,
+                    branch,
+                    message: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.commit.format, {
+                        prefix: cfg.commit.prefix,
+                        subject: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.commit.subject, {
+                            repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
+                            index: i,
+                        }),
                         repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
                         index: i,
                     }),
-                    repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
-                    index: i,
-                }),
-                files: files.right.map((file) => ({
-                    path: file.to,
-                    mode: file.mode,
-                    content: file.content,
-                })),
-                deleteFiles: deleteFiles.map((deleteFile) => ({
-                    path: deleteFile.path,
-                    mode: deleteFile.type === 'directory' ? '040000' : '100644',
-                    type: deleteFile.type === 'directory' ? 'tree' : 'blob',
-                    sha: null,
-                })),
-                force: cfg.pull_request.force,
-                sign,
-            })();
-            if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(commit)) {
-                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('If pushing to .github/workflows, make sure the github token has the "workflow" scope. See: https://github.com/wadackel/files-sync-action?tab=readme-ov-file#authentication');
-                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - ${commit.left.message}`);
-                return 1;
-            }
-            _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`commit: ${json(commit.right)}`);
-            info('Commit SHA', commit.right.sha);
-            info('Commit', `"${commit.right.message}"`);
-            const diff = await repo.compareCommits(existingPr.right !== null ? existingPr.right.base.sha : parent, commit.right.sha)();
-            if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(diff)) {
-                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Compare commits error: ${diff.left.message}`);
-                return 1;
-            }
-            _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`diff: ${json(diff.right)}`);
-            info('Changed Files', String(diff.right.length));
-            // If there are no differences, close any existing PR and delete the branch.
-            if (diff.right.length === 0) {
-                info('Status', 'Skipping — no changes detected.');
-                if (existingPr.right !== null) {
-                    const res = await repo.closePullRequest(existingPr.right.number)();
-                    if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
-                        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Close pull request error: ${res.left.message}`);
-                        return 1;
-                    }
-                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`${name}: #${existingPr.right.number} closed`);
-                }
-                const res = await repo.deleteBranch(branch)();
-                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
-                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Delete branch error: ${res.left.message}`);
-                    return 1;
-                }
-                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`${name}: branch "${branch}" deleted`);
-                continue;
-            }
-            // Create Pull Request
-            const pr = await repo.createOrUpdatePullRequest({
-                number: existingPr.right?.number ?? null,
-                title: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.pull_request.title, {
-                    repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
-                    index: i,
-                }),
-                body: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render([cfg.pull_request.body, _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .PR_FOOTER */ .lz].join('\n'), {
-                    github: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_SERVER */ .Ad,
-                    repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
-                    workflow: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_WORKFLOW */ .E_,
-                    run: {
-                        id: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_RUN_ID */ .Yv,
-                        number: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_RUN_NUMBER */ ._c,
-                        url: `${_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_SERVER */ .Ad}/${_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$}/actions/runs/${_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_RUN_ID */ .Yv}`,
-                    },
-                    changes: diff.right
-                        .filter((d) => d.status !== 'removed')
-                        .map((d) => ({
-                        from: files.right.find((f) => f.to === d.filename)?.from,
-                        to: d.filename,
+                    files: files.right.map((file) => ({
+                        path: file.to,
+                        mode: file.mode,
+                        content: file.content,
                     })),
-                    deleted: diff.right
-                        .filter((d) => d.status === 'removed')
-                        .map((d) => ({
-                        path: d.filename,
+                    deleteFiles: deleteFiles.map((deleteFile) => ({
+                        path: deleteFile.path,
+                        mode: deleteFile.type === 'directory' ? '040000' : '100644',
+                        type: deleteFile.type === 'directory' ? 'tree' : 'blob',
+                        sha: null,
                     })),
-                    index: i,
-                }),
-                branch,
-            })();
-            if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(pr)) {
-                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Create(Update) pull request error: ${pr.left.message}`);
-                return 1;
-            }
-            _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`pull request: ${json(pr)}`);
-            info('Pull Request', pr.right.html_url);
-            // Add labels
-            if (cfg.pull_request.labels.length > 0) {
-                const res = await repo.addPullRequestLabels(pr.right.number, cfg.pull_request.labels)();
-                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
-                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Add labels error: ${res.left.message}`);
-                    return 1;
-                }
-                info('Labels', cfg.pull_request.labels.join(', '));
-            }
-            else {
-                info('Labels', 'None');
-            }
-            // Add reviewers
-            if (cfg.pull_request.reviewers.length > 0) {
-                const res = await repo.addPullRequestReviewers(pr.right.number, cfg.pull_request.reviewers)();
-                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
-                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Add reviewers error: ${res.left.message}`);
-                    return 1;
-                }
-                info('Reviewers', cfg.pull_request.reviewers.join(', '));
-            }
-            else {
-                info('Reviewers', 'None');
-            }
-            // Add assignees
-            if (cfg.pull_request.assignees.length > 0) {
-                const res = await repo.addPullRequestAssignees(pr.right.number, cfg.pull_request.assignees)();
-                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
-                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Add assignees error: ${res.left.message}`);
-                    return 1;
-                }
-                info('Assignees', cfg.pull_request.assignees.join(', '));
-            }
-            else {
-                info('Assignees', 'None');
-            }
-            // Merge
-            const mergeCfg = cfg.pull_request.merge;
-            if (mergeCfg.mode !== 'disabled') {
-                // Prepare message
-                let commitHeadline = null;
-                let commitBody = null;
-                const cc = mergeCfg.commit;
-                if (cc.format) {
-                    const message = ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cc.format, {
-                        prefix: cc.prefix ?? '',
-                        subject: cc.subject
-                            ? ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cc.subject, {
-                                repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
-                                index: i,
-                            })
-                            : '',
-                        repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
-                        index: i,
-                    });
-                    // Merge commit specifically needs headline to be separate
-                    ({ headline: commitHeadline, body: commitBody } = (0,_utils_js__WEBPACK_IMPORTED_MODULE_10__/* .splitCommitMessage */ .TH)(message));
-                }
-                // Run merge
-                const res = await repo.mergePullRequest({
-                    number: pr.right.number,
-                    mode: mergeCfg.mode,
-                    strategy: mergeCfg.strategy,
-                    commitHeadline,
-                    commitBody,
+                    force: cfg.pull_request.force,
+                    sign,
                 })();
-                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
-                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - PR merge error: ${res.left.message}`);
-                    return 1;
+                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(commit)) {
+                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('If pushing to .github/workflows, make sure the github token has the "workflow" scope. See: https://github.com/wadackel/files-sync-action?tab=readme-ov-file#authentication');
+                    throw new Error(`${id} - ${commit.left.message}`);
                 }
-                const mergeRes = res.right;
-                info('Pull Request Merge', mergeRes);
-                if (mergeRes === _github_js__WEBPACK_IMPORTED_MODULE_8__/* .MergeResult */ .Y.Merged && mergeCfg.delete_branch) {
+                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`commit: ${json(commit.right)}`);
+                info('Commit SHA', commit.right.sha);
+                info('Commit', `"${commit.right.message}"`);
+                const diff = await repo.compareCommits(existingPr.right !== null ? existingPr.right.base.sha : parent, commit.right.sha)();
+                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(diff)) {
+                    throw new Error(`${id} - Compare commits error: ${diff.left.message}`);
+                }
+                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`diff: ${json(diff.right)}`);
+                info('Changed Files', String(diff.right.length));
+                // If there are no differences, close any existing PR and delete the branch.
+                if (diff.right.length === 0) {
+                    info('Status', 'Skipping — no changes detected.');
+                    if (existingPr.right !== null) {
+                        const res = await repo.closePullRequest(existingPr.right.number)();
+                        if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
+                            throw new Error(`${id} - Close pull request error: ${res.left.message}`);
+                        }
+                        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`${name}: #${existingPr.right.number} closed`);
+                    }
                     const res = await repo.deleteBranch(branch)();
                     if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
-                        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${id} - Delete branch error: ${res.left.message}`);
-                        return 1;
+                        throw new Error(`${id} - Delete branch error: ${res.left.message}`);
                     }
-                    info('Branch Deleted', `${name}@${branch}`);
+                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`${name}: branch "${branch}" deleted`);
+                    return;
                 }
+                // Create Pull Request
+                const pr = await repo.createOrUpdatePullRequest({
+                    number: existingPr.right?.number ?? null,
+                    title: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cfg.pull_request.title, {
+                        repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
+                        index: i,
+                    }),
+                    body: ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render([cfg.pull_request.body, _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .PR_FOOTER */ .lz].join('\n'), {
+                        github: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_SERVER */ .Ad,
+                        repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
+                        workflow: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_WORKFLOW */ .E_,
+                        run: {
+                            id: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_RUN_ID */ .Yv,
+                            number: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_RUN_NUMBER */ ._c,
+                            url: `${_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_SERVER */ .Ad}/${_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$}/actions/runs/${_constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_RUN_ID */ .Yv}`,
+                        },
+                        changes: diff.right
+                            .filter((d) => d.status !== 'removed')
+                            .map((d) => ({
+                            from: files.right.find((f) => f.to === d.filename)?.from,
+                            to: d.filename,
+                        })),
+                        deleted: diff.right
+                            .filter((d) => d.status === 'removed')
+                            .map((d) => ({
+                            path: d.filename,
+                        })),
+                        index: i,
+                    }),
+                    branch,
+                })();
+                if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(pr)) {
+                    throw new Error(`${id} - Create(Update) pull request error: ${pr.left.message}`);
+                }
+                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`pull request: ${json(pr)}`);
+                info('Pull Request', pr.right.html_url);
+                // Add labels
+                if (cfg.pull_request.labels.length > 0) {
+                    const res = await repo.addPullRequestLabels(pr.right.number, cfg.pull_request.labels)();
+                    if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
+                        throw new Error(`${id} - Add labels error: ${res.left.message}`);
+                    }
+                    info('Labels', cfg.pull_request.labels.join(', '));
+                }
+                else {
+                    info('Labels', 'None');
+                }
+                // Add reviewers
+                if (cfg.pull_request.reviewers.length > 0) {
+                    const res = await repo.addPullRequestReviewers(pr.right.number, cfg.pull_request.reviewers)();
+                    if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
+                        throw new Error(`${id} - Add reviewers error: ${res.left.message}`);
+                    }
+                    info('Reviewers', cfg.pull_request.reviewers.join(', '));
+                }
+                else {
+                    info('Reviewers', 'None');
+                }
+                // Add assignees
+                if (cfg.pull_request.assignees.length > 0) {
+                    const res = await repo.addPullRequestAssignees(pr.right.number, cfg.pull_request.assignees)();
+                    if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
+                        throw new Error(`${id} - Add assignees error: ${res.left.message}`);
+                    }
+                    info('Assignees', cfg.pull_request.assignees.join(', '));
+                }
+                else {
+                    info('Assignees', 'None');
+                }
+                // Merge
+                const mergeCfg = cfg.pull_request.merge;
+                if (mergeCfg.mode !== 'disabled') {
+                    // Prepare message
+                    let commitHeadline = null;
+                    let commitBody = null;
+                    const cc = mergeCfg.commit;
+                    if (cc.format) {
+                        const message = ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cc.format, {
+                            prefix: cc.prefix ?? '',
+                            subject: cc.subject
+                                ? ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(cc.subject, {
+                                    repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
+                                    index: i,
+                                })
+                                : '',
+                            repository: _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .GH_REPOSITORY */ .p$,
+                            index: i,
+                        });
+                        // Merge commit specifically needs headline to be separate
+                        ({ headline: commitHeadline, body: commitBody } = (0,_utils_js__WEBPACK_IMPORTED_MODULE_10__/* .splitCommitMessage */ .TH)(message));
+                    }
+                    // Run merge
+                    const res = await repo.mergePullRequest({
+                        number: pr.right.number,
+                        mode: mergeCfg.mode,
+                        strategy: mergeCfg.strategy,
+                        commitHeadline,
+                        commitBody,
+                    })();
+                    if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
+                        throw new Error(`${id} - PR merge error: ${res.left.message}`);
+                    }
+                    const mergeRes = res.right;
+                    info('Pull Request Merge', mergeRes);
+                    if (mergeRes === _github_js__WEBPACK_IMPORTED_MODULE_8__/* .MergeResult */ .Y.Merged && mergeCfg.delete_branch) {
+                        const res = await repo.deleteBranch(branch)();
+                        if (fp_ts_Either__WEBPACK_IMPORTED_MODULE_11__.isLeft(res)) {
+                            throw new Error(`${id} - Delete branch error: ${res.left.message}`);
+                        }
+                        info('Branch Deleted', `${name}@${branch}`);
+                    }
+                }
+                info('Status', 'Complete');
+                // Set ouptut values
+                prUrls.add(pr.right.html_url);
+                for (const { filename } of diff.right) {
+                    syncedFiles.add(filename);
+                }
+            };
+            try {
+                await sync();
             }
-            info('Status', 'Complete');
-            // Set ouptut values
-            prUrls.add(pr.right.html_url);
-            for (const { filename } of diff.right) {
-                syncedFiles.add(filename);
+            catch (e) {
+                const message = e instanceof Error ? e.message : String(e);
+                if (!continueOnFailure) {
+                    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(message);
+                    return 1;
+                }
+                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .warning */ .$e(`${message} (will retry at the end of the run)`);
+                info('Status', 'Failed — continuing with the next repository.');
+                failures.push({ id, sync });
+                await sleep(FAILURE_PAUSE_MS);
+            }
+        }
+    }
+    // Retry the repositories that failed, once, after every other repository ran.
+    const unrecovered = [];
+    if (failures.length > 0) {
+        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('	');
+        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq(`Retrying ${failures.length} failed repositor${failures.length === 1 ? 'y' : 'ies'}:`);
+        for (const { sync } of failures) {
+            _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('	');
+            try {
+                await sync();
+            }
+            catch (e) {
+                const message = e instanceof Error ? e.message : String(e);
+                _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .error */ .z3(message);
+                info('Status', 'Failed on retry.');
+                unrecovered.push(message);
             }
         }
     }
     _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setOutput */ .uH('pull_request_urls', [...prUrls]);
     _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setOutput */ .uH('synced_files', [...syncedFiles]);
+    if (unrecovered.length > 0) {
+        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(`${unrecovered.length} of ${failures.length} failed repositor${unrecovered.length === 1 ? 'y' : 'ies'} did not recover on retry:\n${unrecovered.join('\n')}`);
+        return 1;
+    }
     return 0;
 };
 try {
@@ -109560,6 +109595,8 @@ exports.visitAsync = visitAsync;
 // EXPORTS
 __nccwpck_require__.d(__webpack_exports__, {
   Yz: () => (/* binding */ core_debug),
+  z3: () => (/* binding */ error),
+  Vt: () => (/* binding */ getBooleanInput),
   V4: () => (/* binding */ getInput),
   pq: () => (/* binding */ info),
   C1: () => (/* binding */ setFailed),
@@ -109567,7 +109604,7 @@ __nccwpck_require__.d(__webpack_exports__, {
   $e: () => (/* binding */ warning)
 });
 
-// UNUSED EXPORTS: ExitCode, addPath, endGroup, error, exportVariable, getBooleanInput, getIDToken, getMultilineInput, getState, group, isDebug, markdownSummary, notice, platform, saveState, setCommandEcho, setSecret, startGroup, summary, toPlatformPath, toPosixPath, toWin32Path
+// UNUSED EXPORTS: ExitCode, addPath, endGroup, exportVariable, getIDToken, getMultilineInput, getState, group, isDebug, markdownSummary, notice, platform, saveState, setCommandEcho, setSecret, startGroup, summary, toPlatformPath, toPosixPath, toWin32Path
 
 // EXTERNAL MODULE: external "os"
 var external_os_ = __nccwpck_require__(857);

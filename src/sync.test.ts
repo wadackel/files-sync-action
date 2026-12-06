@@ -3,6 +3,7 @@ import { getOctokit } from '@actions/github';
 import type { PrivateKey } from 'openpgp';
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { PatternConfig } from './config.js';
+import { PR_FOOTER } from './constants.js';
 import { ContextError } from './errors.js';
 import {
   createGitHubRepository,
@@ -16,6 +17,8 @@ import type { CommitSignature } from './signing.js';
 import {
   checkSyncBranches,
   createFailureControl,
+  fitPullRequestBody,
+  PULL_REQUEST_BODY_LIMIT,
   renderPatternTemplates,
   resolveEntryConfig,
   syncRepository,
@@ -526,7 +529,14 @@ const prJson = (number: number) => ({
   head: { sha: 'head-sha' },
   html_url: `https://github.com/owner/repo/pull/${number}`,
 });
-const filesJson: ApiResponse = [200, { files: [{ status: 'added', filename: 'a.txt' }] }];
+// A comparison whose merge base has the empty tree, which GitHub answers 404 to a listing of.
+const compareJson: ApiResponse = [
+  200,
+  {
+    merge_base_commit: { sha: 'merge-base-sha', commit: { tree: { sha: EMPTY_TREE } } },
+    files: [{ status: 'added', filename: 'a.txt' }],
+  },
+];
 const R = '/repos/owner/repo';
 
 test('with force: true, keeps the pull request head that has the synced content when the base commit has the empty tree', async () => {
@@ -537,7 +547,9 @@ test('with force: true, keeps the pull request head that has the synced content 
     [`GET ${R}/git/trees/head-tree`]: [treeJson(...syncedEntries)],
     [`GET ${R}/git/commits/base-sha`]: [commitJson('base-sha', EMPTY_TREE, [])],
     [`GET ${R}/git/trees/base-sha`]: [notFound],
-    [`GET ${R}/compare/base-sha...head-sha`]: [filesJson],
+    [`GET ${R}/compare/base-sha...head-sha`]: [compareJson],
+    [`GET ${R}/git/trees/${EMPTY_TREE}`]: [notFound],
+    [`GET ${R}/git/trees/head-sha`]: [treeJson(...syncedEntries)],
     [`PATCH ${R}/pulls/12`]: [[200, prJson(12)]],
   });
 
@@ -545,7 +557,10 @@ test('with force: true, keeps the pull request head that has the synced content 
 
   expect(api.requests).toContain(`GET ${R}/git/trees/base-sha`);
   expect(api.writes()).toEqual([`PATCH ${R}/pulls/12`]);
-  expect(result).toMatchObject({ pullRequestUrl: 'https://github.com/owner/repo/pull/12' });
+  expect(result).toEqual({
+    pullRequestUrl: 'https://github.com/owner/repo/pull/12',
+    syncedFiles: ['a.txt', 'out/b.txt'],
+  });
   expect(infoLog()).toMatchObject({ Commit: 'Skipped — the pull request branch already has the synced content.' });
 });
 
@@ -602,7 +617,9 @@ test('without a pull request, commits onto a base branch whose commit has the em
     [`POST ${R}/git/refs`]: [[201, { object: { sha: 'main-sha' } }]],
     [`POST ${R}/git/trees`]: [[201, { sha: 'new-tree', tree: [] }]],
     [`POST ${R}/git/commits`]: [[201, { sha: 'commit-sha', message: 'm' }]],
-    [`GET ${R}/compare/main-sha...commit-sha`]: [filesJson],
+    [`GET ${R}/compare/main-sha...commit-sha`]: [compareJson],
+    [`GET ${R}/git/trees/${EMPTY_TREE}`]: [notFound],
+    [`GET ${R}/git/trees/commit-sha`]: [treeJson(keepEntry)],
     [`POST ${R}/pulls`]: [[201, prJson(13)]],
   });
 
@@ -636,7 +653,9 @@ test('writes a file that is not valid UTF-8 or has a NUL byte as a blob from bas
     ],
     [`POST ${R}/git/trees`]: [[201, { sha: 'new-tree', tree: [] }]],
     [`POST ${R}/git/commits`]: [[201, { sha: 'commit-sha', message: 'm' }]],
-    [`GET ${R}/compare/main-sha...commit-sha`]: [filesJson],
+    [`GET ${R}/compare/main-sha...commit-sha`]: [compareJson],
+    [`GET ${R}/git/trees/${EMPTY_TREE}`]: [notFound],
+    [`GET ${R}/git/trees/commit-sha`]: [treeJson(keepEntry)],
     [`POST ${R}/pulls`]: [[201, prJson(13)]],
   });
   const text = { from: 'café.txt', to: 'café.txt', mode: '100644', content: Buffer.from('café ✓\n') } as const;
@@ -1088,4 +1107,124 @@ test('retries nothing when no repository failed', async () => {
 
   expect(await control.retryFailures()).toBeNull();
   expect(core.info).not.toHaveBeenCalledWith(expect.stringMatching(/^Retrying/));
+});
+
+test('lists a file deleted by delete_files in the pull request body and the synced files when GitHub pairs it with an added file as a rename', async () => {
+  const branchRef = `${R}/git/refs/heads/${BRANCH}`;
+  const readme: GitTreeEntry = { path: 'readme.md', mode: '100644', type: 'blob', sha: 'same-blob' };
+  const moved: GitTreeEntry = { ...readme, path: 'moved.md' };
+  const api = await fakeApiRepository({
+    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}/pulls`]: [[200, []]],
+    [`GET ${R}/git/ref/heads/main`]: [[200, { object: { sha: 'main-sha' } }]],
+    [`GET ${R}/git/trees/main-sha`]: [treeJson(readme)],
+    [`PATCH ${branchRef}`]: [[200, { object: { sha: 'main-sha' } }]],
+    [`POST ${R}/git/trees`]: [[201, { sha: 'new-tree', tree: [readme, moved] }]],
+    [`POST ${R}/git/commits`]: [[201, { sha: 'commit-sha', message: 'm' }]],
+    [`GET ${R}/compare/main-sha...commit-sha`]: [
+      [
+        200,
+        {
+          merge_base_commit: { sha: 'main-sha', commit: { tree: { sha: 'main-tree' } } },
+          files: [{ status: 'renamed', filename: 'moved.md', previous_filename: 'readme.md' }],
+        },
+      ],
+    ],
+    [`GET ${R}/git/trees/main-tree`]: [treeJson(readme)],
+    [`GET ${R}/git/trees/commit-sha`]: [treeJson(moved)],
+    [`POST ${R}/pulls`]: [[201, prJson(13)]],
+  });
+
+  const result = await syncRepository({
+    ...params(api.repo),
+    files: [{ from: 'moved.md', to: 'moved.md', mode: '100644', content: Buffer.from('same\n') }],
+    deleteFiles: [{ path: 'readme.md', type: 'file' }],
+  });
+
+  expect(result?.syncedFiles).toEqual(['moved.md', 'readme.md']);
+  expect(infoLog()).toMatchObject({ 'Changed Files': '2' });
+  const [request] = api.bodies[`POST ${R}/pulls`] ?? [];
+  const body = (request as { body: string }).body;
+  expect(body).toContain('### Modified Files\n\n- `moved.md`\n');
+  expect(body).toContain('### Deleted Files\n\n- `readme.md`\n');
+});
+
+const renderDefaultBody = (data: { changes: { from: string; to: string }[]; deleted: { path: string }[] }) =>
+  renderPatternTemplates({
+    config: resolveEntryConfig(undefined, { files: [], repositories: [] }),
+    index: 0,
+  }).renderPullRequestBody(data);
+
+test('sends a pull request body within the limit as it renders', async () => {
+  const repo = createRepo();
+
+  await syncRepository(params(repo));
+
+  const { body } = vi.mocked(repo.createOrUpdatePullRequest).mock.calls[0]![0];
+  expect(body).toBe(
+    renderDefaultBody({
+      changes: [
+        { from: 'a.txt', to: 'a.txt' },
+        { from: 'shared/b.txt', to: 'out/b.txt' },
+      ],
+      deleted: [{ path: 'old.txt' }],
+    }),
+  );
+  expect(core.warning).not.toHaveBeenCalled();
+});
+
+test('cuts a pull request body over the limit at a line break, keeping the footer, and reports every file', async () => {
+  const paths = Array.from({ length: 3000 }, (_, i) => `many/file-with-a-fairly-long-name-${i}.txt`);
+  const repo = createRepo({
+    compareCommits: vi.fn(async () => paths.map((filename) => ({ status: 'added', filename }))),
+  });
+  const full = renderDefaultBody({ changes: paths.map((p) => ({ from: p, to: p })), deleted: [] });
+
+  const files = paths.map((p) => ({ from: p, to: p, mode: '100644', content: Buffer.from(p) }) as const);
+  const result = await syncRepository({ ...params(repo), files, deleteFiles: [] });
+
+  const { body } = vi.mocked(repo.createOrUpdatePullRequest).mock.calls[0]![0];
+  expect(full.length).toBeGreaterThan(65_536);
+  expect(body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_LIMIT);
+  expect(body.endsWith(PR_FOOTER)).toBe(true);
+  expect(body).toContain('| 3000 files |');
+  const [kept = '', note = ''] = body.split('\n\n> [!NOTE]\n');
+  expect(full.startsWith(`${kept}\n`)).toBe(true);
+  // Lines as the description shows them: the trailing line break before the footer ends a line, it does not start one.
+  const omitted = full.slice(0, -PR_FOOTER.length).replace(/\n$/, '').split('\n').length - kept.split('\n').length;
+  expect(note).toMatch(
+    new RegExp(
+      `^> ${omitted} more lines of this description are not shown, .* The "Files changed" tab of this pull request shows the changes`,
+    ),
+  );
+  expect(core.warning).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(
+      new RegExp(
+        `^patterns\\.0 owner/repo: the pull request body has ${full.length} characters, over the 60000 kept .* its last ${omitted} lines are not shown\\.$`,
+      ),
+    ),
+  );
+  expect(result?.syncedFiles).toEqual(paths);
+  expect(infoLog()).toMatchObject({ 'Changed Files': '3000' });
+});
+
+test.each([
+  { name: 'a body that fits', body: `short\n${PR_FOOTER}` },
+  { name: 'a body without the footer', body: 'x'.repeat(PULL_REQUEST_BODY_LIMIT + 1) },
+])('leaves $name as it is', ({ body }) => {
+  expect(fitPullRequestBody(body)).toEqual({ body, omittedLines: 0 });
+});
+
+test('cuts a body whose first line is over the limit inside the line, not between the halves of a surrogate pair', () => {
+  for (const pad of [0, 1]) {
+    const text = `${'x'.repeat(PULL_REQUEST_BODY_LIMIT - 1000 + pad)}${'😀'.repeat(1000)}\nsecond`;
+
+    const fitted = fitPullRequestBody(`${text}${PR_FOOTER}`);
+
+    expect(fitted.body.length).toBeLessThanOrEqual(PULL_REQUEST_BODY_LIMIT);
+    expect(fitted.omittedLines).toBe(2);
+    expect(fitted.body).toContain('> 2 more lines of this description are not shown');
+    expect(fitted.body.endsWith(PR_FOOTER)).toBe(true);
+    expect(fitted.body).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  }
 });

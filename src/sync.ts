@@ -16,7 +16,6 @@ import {
   type Commit,
   type CommitFile,
   type CommitFileMode,
-  type CommitSignature,
   type GitCommit,
   type GitHubRepository,
   type GitHubRepositoryCommitParams,
@@ -24,6 +23,7 @@ import {
   type PullRequest,
 } from './github.js';
 import { info, json, logFailure } from './log.js';
+import type { CommitSignature } from './signing.js';
 import { hasFiles, hasSameOtherFiles } from './tree.js';
 import { convertValidBranchName, merge, splitCommitMessage } from './utils.js';
 

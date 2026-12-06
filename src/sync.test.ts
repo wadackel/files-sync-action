@@ -1,5 +1,6 @@
 import * as core from '@actions/core';
 import { getOctokit } from '@actions/github';
+import type { PrivateKey } from 'openpgp';
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { PatternConfig } from './config.js';
 import { ContextError } from './errors.js';
@@ -11,6 +12,7 @@ import {
   type GitTreeEntry,
   type PullRequest,
 } from './github.js';
+import type { CommitSignature } from './signing.js';
 import { createFailureControl, resolveEntryConfig, syncRepository, type SyncRepositoryParams } from './sync.js';
 
 // constants.ts reads the workflow context from the environment when imported.
@@ -419,7 +421,8 @@ test.each([
 ])(
   'with signing, pushes a signed commit unless the head is verified (verified: $verified)',
   async ({ verified, pushes }) => {
-    const sign = { username: 'bot', email: 'bot@example.com', privateKey: 'key', passphrase: '' };
+    // syncRepository only passes the key on to GitHubRepository.commit.
+    const sign: CommitSignature = { username: 'bot', email: 'bot@example.com', privateKey: {} as PrivateKey };
     const repo = createRepo({
       findExistingPullRequestByBranch: vi.fn(async () => existingPr),
       getCommit: vi.fn(async (sha: string) => ({

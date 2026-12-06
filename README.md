@@ -132,9 +132,11 @@ To use `files-sync-action`, you need to set the following `Repository permission
 
 ### Commit signing
 
-Some organizations protect their branches with rulesets that require signed commits. Since the sync commits are created through the GitHub API with a Personal Access Token, they are not signed by default and such rulesets reject them.
+Some organizations protect their branches with rulesets that require signed commits.
 
-To sign the sync commits, give the action a GPG key through the four `gpg_*` inputs. The private key is passed in its ASCII-armored form, and the email must be one of the emails attached to the key. For the commits to show up as "Verified", register the public key on the account that owns the token.
+With a GitHub App installation token, there is nothing to set up: GitHub signs the commits the action creates through the API, and shows them as "Verified" ([About commit signature verification][commit-signature-verification]). The `gpg_*` inputs are not needed, and setting them replaces GitHub's signature with one made by the given key.
+
+With a Personal Access Token, the sync commits are not signed by default and such rulesets reject them. To sign them, give the action a GPG key through the `gpg_*` inputs: `gpg_username`, `gpg_email` and `gpg_private_key` turn signing on, and `gpg_passphrase` is needed only when the key is encrypted. The private key is passed in its ASCII-armored form, and the email must be one of the emails attached to the key. For the commits to show up as "Verified", register the public key on the account that owns the token.
 
 ```yaml
 - uses: wadackel/files-sync-action@v4
@@ -143,10 +145,22 @@ To sign the sync commits, give the action a GPG key through the four `gpg_*` inp
     gpg_username: ${{ vars.FILES_SYNC_GPG_USERNAME }}
     gpg_email: ${{ vars.FILES_SYNC_GPG_EMAIL }}
     gpg_private_key: ${{ secrets.FILES_SYNC_GPG_PRIVATE_KEY }}
+    # Only for an encrypted key
     gpg_passphrase: ${{ secrets.FILES_SYNC_GPG_PASSPHRASE }}
 ```
 
-When the inputs are omitted, nothing changes: commits are created unsigned, as before. The action fails early if only some of the four inputs are set, and it fails the sync if GitHub cannot verify the signature of a commit it just created.
+When the inputs are omitted, nothing changes: commits are created as before.
+
+The action masks the private key and the passphrase in everything it logs. The runner, however, prints the step's inputs before the action starts, so pass them from `secrets.*`, or from values already masked with `::add-mask::`.
+
+Before it touches any repository, the action reads the key, decrypts it, and signs a test message with it. It stops with a message naming the input at fault when:
+
+- only some of `gpg_username`, `gpg_email` and `gpg_private_key` are set, or only `gpg_passphrase` is;
+- `gpg_private_key` is not an ASCII-armored private key, or the key cannot sign, for example because it has expired;
+- the key is encrypted and `gpg_passphrase` is missing or does not decrypt it;
+- `gpg_email` is not the email of any user ID on the key, compared without regard to case.
+
+A `gpg_passphrase` given for a key that is not encrypted is ignored with a warning. The sync of a repository still fails if GitHub cannot verify the signature of a commit the action just created.
 
 ### When a repository fails
 
@@ -202,28 +216,28 @@ The path for the sync configuration file.
 **Required:** `false`  
 **Default:** n/a
 
-Author and committer name used on signed commits.
+Author and committer name used on signed commits. Required to sign commits, with `gpg_email` and `gpg_private_key`.
 
 ### `gpg_email`
 
 **Required:** `false`  
 **Default:** n/a
 
-Author and committer email used on signed commits. It must be one of the emails of the GPG key.
+Author and committer email used on signed commits. It must be one of the emails of the GPG key. Required to sign commits, with `gpg_username` and `gpg_private_key`.
 
 ### `gpg_private_key`
 
 **Required:** `false`  
 **Default:** n/a
 
-ASCII-armored GPG private key used to sign the sync commits. When omitted, commits are not signed.
+ASCII-armored GPG private key used to sign the sync commits. When omitted, the action does not sign commits. Not needed with a GitHub App token, whose commits GitHub already signs; setting it replaces that signature.
 
 ### `gpg_passphrase`
 
 **Required:** `false`  
 **Default:** n/a
 
-Passphrase of the GPG private key.
+Passphrase of the GPG private key. Required only when the key is encrypted; ignored with a warning otherwise.
 
 ### `continue_on_failure`
 
@@ -624,6 +638,7 @@ $ pnpm build && node test.js
 [micromatch]: https://github.com/micromatch/micromatch
 [fine-grained-pat]: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/creating-a-personal-access-token#creating-a-fine-grained-personal-access-token
 [demo-pr]: https://github.com/wadackel/files-sync-action-sandbox1/pull/1
+[commit-signature-verification]: https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification
 [SettingsConfig]: #settingsconfig
 [PatternConfig]: #patternconfig
 [CommitConfig]: #commitconfig

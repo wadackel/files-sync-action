@@ -7,9 +7,10 @@ import mm from 'micromatch';
 import { loadConfig, type Config } from './config.js';
 import { defaultFile, defaultDeleteFile } from './constants.js';
 import { ContextError, rethrow } from './errors.js';
-import { createGitHub, type CommitSignature } from './github.js';
+import { createGitHub } from './github.js';
 import { getInputs } from './inputs.js';
 import { json, logFailure } from './log.js';
+import { loadCommitSignature, type CommitSignature } from './signing.js';
 import { createFailureControl, resolveEntryConfig, syncRepository } from './sync.js';
 
 // Pause applied after a repository fails, before moving on to the next one.
@@ -21,30 +22,12 @@ const run = async (): Promise<number> => {
 
   const inputs = getInputs();
 
-  let sign: CommitSignature | null = null;
-  if (
-    inputs.gpg_username !== null ||
-    inputs.gpg_email !== null ||
-    inputs.gpg_private_key !== null ||
-    inputs.gpg_passphrase !== null
-  ) {
-    if (
-      inputs.gpg_username === null ||
-      inputs.gpg_email === null ||
-      inputs.gpg_private_key === null ||
-      inputs.gpg_passphrase === null
-    ) {
-      core.setFailed(
-        'To sign commits, set all of "gpg_username", "gpg_email", "gpg_private_key" and "gpg_passphrase".',
-      );
-      return 1;
-    }
-    sign = {
-      username: inputs.gpg_username,
-      email: inputs.gpg_email,
-      privateKey: inputs.gpg_private_key,
-      passphrase: inputs.gpg_passphrase,
-    };
+  let sign: CommitSignature | null;
+  try {
+    sign = await loadCommitSignature(inputs);
+  } catch (e) {
+    logFailure(e, core.setFailed);
+    return 1;
   }
 
   // `inputs` keeps every value as a raw string; getBooleanInput rejects anything

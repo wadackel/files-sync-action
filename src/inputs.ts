@@ -6,12 +6,20 @@ const keys: [key: string, required: boolean][] = [
   ['github_token', true],
   ['github_api_url', true],
   ['config_file', true],
+  ['gpg_username', false],
+  ['gpg_email', false],
+  ['gpg_private_key', false],
+  ['gpg_passphrase', false],
 ];
 
 export type Inputs = {
   github_token: string;
   github_api_url: string;
   config_file: string;
+  gpg_username: string | null;
+  gpg_email: string | null;
+  gpg_private_key: string | null;
+  gpg_passphrase: string | null;
 };
 
 export const getInputs = (): Inputs => {

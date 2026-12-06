@@ -33,6 +33,7 @@ The following link is the actual PR produced by a synchronization run:
 - :checkered_flag: Supports stable file synchronization even in large repositories.
 - :pencil: Support file customization using [EJS][ejs]
 - :recycle: Supports the deletion of files and folders
+- :lock: Supports signing the sync commits with a GPG key
 - :twisted_rightwards_arrows: Supports merging the generated PRs automatically
 - :dart: Supports synchronizing to a target branch per repository
 
@@ -130,6 +131,24 @@ To use `files-sync-action`, you need to set the following `Repository permission
 | **Metadata**      | `Read-only` (granted automatically)                                 |
 | **Workflows**     | To synchronize Workflow files: `Read and write`, Other: `No access` |
 
+### Commit signing
+
+Some organizations protect their branches with rulesets that require signed commits. Since the sync commits are created through the GitHub API with a Personal Access Token, they are not signed by default and such rulesets reject them.
+
+To sign the sync commits, give the action a GPG key through the four `gpg_*` inputs. The private key is passed in its ASCII-armored form, and the email must be one of the emails attached to the key. For the commits to show up as "Verified", register the public key on the account that owns the token.
+
+```yaml
+- uses: wadackel/files-sync-action@v4
+  with:
+    github_token: ${{ secrets.FILES_SYNC_TOKEN }}
+    gpg_username: ${{ vars.FILES_SYNC_GPG_USERNAME }}
+    gpg_email: ${{ vars.FILES_SYNC_GPG_EMAIL }}
+    gpg_private_key: ${{ secrets.FILES_SYNC_GPG_PRIVATE_KEY }}
+    gpg_passphrase: ${{ secrets.FILES_SYNC_GPG_PASSPHRASE }}
+```
+
+When the inputs are omitted, nothing changes: commits are created unsigned, as before. The action fails early if only some of the four inputs are set, and it fails the sync if GitHub cannot verify the signature of a commit it just created.
+
 ## Inputs
 
 <!-- gha-inputs-start -->
@@ -154,6 +173,34 @@ API URL of the GitHub server.
 **Default:** `.github/files-sync-config.yaml`
 
 The path for the sync configuration file.
+
+### `gpg_username`
+
+**Required:** `false`  
+**Default:** n/a
+
+Author and committer name used on signed commits.
+
+### `gpg_email`
+
+**Required:** `false`  
+**Default:** n/a
+
+Author and committer email used on signed commits. It must be one of the emails of the GPG key.
+
+### `gpg_private_key`
+
+**Required:** `false`  
+**Default:** n/a
+
+ASCII-armored GPG private key used to sign the sync commits. When omitted, commits are not signed.
+
+### `gpg_passphrase`
+
+**Required:** `false`  
+**Default:** n/a
+
+Passphrase of the GPG private key.
 <!-- gha-inputs-end -->
 
 ## Outputs

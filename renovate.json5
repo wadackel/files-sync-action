@@ -44,10 +44,10 @@
       matchPackagePatterns: ['^@semantic-release/', '^semantic-release'],
     },
 
-    // Oxc ecosystem (oxlint, oxfmt)
+    // Oxc ecosystem (oxlint, oxfmt, tsrs)
     {
       groupName: 'Oxc packages',
-      matchPackagePatterns: ['^oxlint', '^oxfmt'],
+      matchPackagePatterns: ['^oxlint', '^oxfmt', '^tsrs$'],
     },
   ],
 }

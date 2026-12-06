@@ -78,7 +78,7 @@ This ensures consistency and accessibility for international contributors.
 
 The main execution flow:
 
-1. **Load Signing Key**: When the `gpg_*` inputs are set, read, decrypt and check the GPG key (`loadCommitSignature()` in `src/signing.ts`), failing before any repository is touched
+1. **Load Signing Key**: When the `gpg_*` inputs are set, read, decrypt and check the GPG key (`loadCommitSignature()` in `src/signing.ts`), and create the GitHub client (`createGitHub()` in `src/github.ts`), failing before any repository is touched
 2. **Load Configuration**: Parse `.github/files-sync-config.yaml` (or custom path) using Zod schemas
 3. **Process Patterns**: Iterate through each pattern in the configuration
 4. **Resolve Files**: Expand file/directory paths, apply exclusions, optionally render with EJS templates (`resolveFiles()` in `src/resolve.ts`)
@@ -96,8 +96,8 @@ The main execution flow:
 ### Key Modules
 
 - **src/config.ts**: Zod schemas for configuration validation. Defines `Config`, `PatternConfig`, `SettingsConfig`, and related types
-- **src/github.ts**: GitHub API wrapper using Octokit. Returns `GitHubRepository` interface with methods for branches, commits, PRs, and merging
-- **src/octokit.ts**: `createOctokit()` builds the Octokit used by `src/github.ts`, with a `request` hook that retries each request after a dropped connection or a 5xx response and waits out primary, secondary and GraphQL rate limits with a warning; a request that runs out of retries fails with its original error
+- **src/github.ts**: GitHub API wrapper using Octokit. Returns `GitHubRepository` interface with methods for branches, commits, PRs, and merging. `createGitHub()` rejects, at startup, a `github_api_url` that is not an http or https URL or holds a user name or password
+- **src/octokit.ts**: `createOctokit()` builds the Octokit used by `src/github.ts`, with a `request` hook that retries each request after a dropped connection or a 5xx response and waits out primary, secondary and GraphQL rate limits with a warning; a request that runs out of retries fails with its original error, or, when its response is still cut short, with an error that names the request
 - **src/inputs.ts**: GitHub Actions input parsing and validation
 - **src/signing.ts**: `loadCommitSignature()` checks the `gpg_*` inputs at startup, masks the key and passphrase, and decrypts the key once; `buildCommitSignature()` signs each commit with it
 - **src/sync.ts**: `syncRepository()` synchronizes one repository through a `GitHubRepository`, and `createFailureControl()` stops the run at a failure or, with `continue_on_failure`, retries failed repositories once at the end
@@ -186,6 +186,7 @@ Tests use Vitest. The test suite covers:
 - Resolving the files of a pattern against a temporary directory: `./` paths, `exclude`, symbolic links and their cycles, invalid `to` paths (src/resolve.test.ts)
 - Checking the signing inputs and signing commits with generated keys (src/signing.test.ts)
 - Retrying requests and waiting out rate limits against a fake `fetch` (src/octokit.test.ts)
+- Rejecting a `github_api_url` that is not an http or https URL or holds credentials (src/github.test.ts)
 - Synchronizing one repository against a fake `GitHubRepository`, or against a fake GitHub REST API where its answers matter (such as the 404 for a listing of the empty tree), and continuing or retrying after a failure (src/sync.test.ts)
 - Configuration parsing and validation
 - E2E tests run in GitHub Actions (see .github/workflows/e2e.yaml)

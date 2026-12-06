@@ -168,7 +168,7 @@ A sync run often covers many repositories, and one of them can fail for a reason
 
 Before a repository counts as failed, each GitHub API request gets a few more chances:
 
-- A dropped connection, even one that drops while the response is read, or a 5xx response is retried up to 3 times, after 1, 4 and 9 seconds. A 4xx response, such as 400, 401, 403, 404, 409 or 422, fails at once unless it is a rate limit, and so does a certificate or TLS handshake failure.
+- A dropped connection, even one that drops while the response is read, or a 5xx response is retried up to 3 times, after 1, 4 and 9 seconds. A response that is still cut short after the last retry fails with an error naming the request. A 4xx response, such as 400, 401, 403, 404, 409 or 422, fails at once unless it is a rate limit, and so do a certificate or TLS handshake failure and a request that cannot be built.
 - When the primary rate limit is used up, the action logs a warning with the time the limit resets, waits until then, and continues. To cap the wait, set `timeout-minutes` on the job.
 - When a secondary rate limit is hit, the action logs a warning and waits for the time GitHub gives in `retry-after` (60 seconds when it gives none or gives 0) before retrying.
 - A request that hits a rate limit for the 4th time, or that would have to wait longer than the 6 hours a job can run on a GitHub-hosted runner, fails.

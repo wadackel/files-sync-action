@@ -356,6 +356,23 @@ test('does not retry a request whose URL does not parse', async () => {
   expect(log(e)).toMatch(/^HttpError: Invalid URL \(GET not a url\/repos\/owner\/repo\)/);
 });
 
+// What fetch throws while building a request, without a cause.
+test.each([
+  [
+    'a URL with credentials',
+    'Request cannot be constructed from a URL that includes credentials: http://u:pw@api.github.test/repos/owner/repo',
+  ],
+  ['an invalid header value', 'Headers.append: "token a\nb" is an invalid header value.'],
+])('does not retry a request that cannot be built, such as for %s', async (_, message) => {
+  const { octokit, requests, waits } = serverWith(() => new TypeError(message), ok);
+
+  const e = await rejectionOf(getRepo(octokit));
+
+  expect(requests).toHaveLength(1);
+  expect(waits).toEqual([]);
+  expect(log(e)).toMatch(/^HttpError: .* \(GET \/repos\/owner\/repo\)\n {2}caused by: TypeError: /s);
+});
+
 // A connection error as Node's fetch throws it, with the code its cause carries.
 const failedWith = (code: string) => () =>
   new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) });
@@ -411,14 +428,26 @@ test('retries a request whose response is cut short, and returns the response th
   ]);
 });
 
-test('after the last retry, resolves with the response cut short as it was', async () => {
+test('after the last retry, rejects with an error that names the request whose response is cut short', async () => {
   const { octokit, requests, waits } = serverWith(cutShort);
 
-  const { data } = await getRepo(octokit);
+  const e = await rejectionOf(getRepo(octokit));
 
-  expect(data).toBe('');
   expect(requests).toHaveLength(1 + TRANSIENT_RETRIES);
   expect(waits).toEqual([1000, 4000, 9000]);
+  expect(log(e)).toBe('Error: GET /repos/owner/repo got a response cut short, and its 3 retries are used up.');
+});
+
+test('rejects a cut short REST write and GraphQL query once the retries are used up', async () => {
+  const { octokit } = serverWith(cutShort);
+
+  const write = await rejectionOf(octokit.rest.git.createTree({ owner: 'owner', repo: 'repo', tree: [] }));
+  const query = await rejectionOf(octokit.graphql('query { viewer { login } }'));
+
+  expect(log(write)).toBe(
+    'Error: POST /repos/owner/repo/git/trees got a response cut short, and its 3 retries are used up.',
+  );
+  expect(log(query)).toBe('Error: POST /graphql got a response cut short, and its 3 retries are used up.');
 });
 
 test('retries a GraphQL query whose response is cut short', async () => {

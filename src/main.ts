@@ -2,7 +2,7 @@ import * as core from '@actions/core';
 import { loadConfig, type Config } from './config.js';
 import { defaultDeleteFile } from './constants.js';
 import { ContextError, rethrow } from './errors.js';
-import { createGitHub } from './github.js';
+import { createGitHub, type GitHub } from './github.js';
 import { getInputs } from './inputs.js';
 import { json, logFailure } from './log.js';
 import { resolveFiles } from './resolve.js';
@@ -19,8 +19,10 @@ const run = async (): Promise<number> => {
   const inputs = getInputs();
 
   let sign: CommitSignature | null;
+  let github: GitHub;
   try {
     sign = await loadCommitSignature(inputs);
+    github = createGitHub(inputs);
   } catch (e) {
     logFailure(e, core.setFailed);
     return 1;
@@ -40,7 +42,6 @@ const run = async (): Promise<number> => {
   core.debug(`config: ${json(config)}`);
 
   const settings = config.settings;
-  const github = createGitHub(inputs);
   const prUrls = new Set<string>();
   const syncedFiles = new Set<string>();
 

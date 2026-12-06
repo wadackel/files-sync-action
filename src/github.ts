@@ -623,7 +623,26 @@ export type GitHub = {
   initializeRepository: (name: string) => Promise<GitHubRepository>;
 };
 
+/**
+ * Creates the client for the GitHub API at `github_api_url`. Throws, without
+ * repeating the URL, when it holds a user name or password or is not an http
+ * or https URL: every request to it would fail, and the error would print the
+ * URL, password included.
+ */
 export const createGitHub = (inputs: Inputs): GitHub => {
+  // Any "@" rather than the parsed user name and password: a password with an
+  // unencoded "/" parses as a host and a path ("http://u:/PW@host" has host
+  // "u"), and would then be printed in the path of every request.
+  if (inputs.github_api_url.includes('@')) {
+    throw new Error(
+      'github_api_url must not contain a user name or password ("user:password@"). Pass the token in github_token.',
+    );
+  }
+  const url = URL.parse(inputs.github_api_url);
+  if (url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+    throw new Error('github_api_url must be an http or https URL, such as "https://api.github.com".');
+  }
+
   const octokit = createOctokit({ token: inputs.github_token, baseUrl: inputs.github_api_url });
 
   return {

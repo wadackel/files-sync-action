@@ -99,10 +99,22 @@ const hasTlsFailure = (e: unknown): boolean =>
     return typeof code === 'string' && TLS_FAILURE_CODE.test(code);
   });
 
+// fetch reports a failed connection as `TypeError: fetch failed` with the
+// network error as its cause. A TypeError without a cause was raised while
+// building the request, such as for a URL with credentials or an invalid
+// header value.
+const hasBuildFailure = (e: HttpError): boolean => {
+  const thrown = (e as { cause?: unknown }).cause;
+  return thrown instanceof TypeError && thrown.cause === undefined;
+};
+
 // A dropped connection is reported as a 500 without any response, and so are
-// a URL that does not parse and a failed TLS handshake, which no retry fixes.
+// a request that cannot be built, a URL that does not parse and a failed TLS
+// handshake, which no retry fixes.
 const isTransient = (e: HttpError): boolean =>
-  e.response !== undefined ? e.status >= 500 : e.status === 500 && URL.canParse(e.request.url) && !hasTlsFailure(e);
+  e.response !== undefined
+    ? e.status >= 500
+    : e.status === 500 && URL.canParse(e.request.url) && !hasBuildFailure(e) && !hasTlsFailure(e);
 
 // When the connection drops while a JSON body is read, @octokit/request
 // resolves with the body as a string, `""` for none, instead of failing.
@@ -113,8 +125,9 @@ const isCutShort = (response: { status: number; data?: unknown }): boolean =>
   typeof response.data === 'string';
 
 // A 2xx status line means GitHub already ran the mutation, and a merge sent
-// again fails on the merged pull request; a cut short REST write is sent again
-// since its caller reads the response, which is lost.
+// again fails on the merged pull request, so the mutation resolves; a cut
+// short REST write is sent again since its caller reads the response, which
+// is lost.
 const isGraphqlMutation = (options: { query?: unknown }): boolean =>
   typeof options.query === 'string' && /^\s*mutation\b/.test(options.query);
 
@@ -125,8 +138,9 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /**
  * Creates an Octokit whose requests are retried after a dropped connection or
  * a 5xx response, and wait out primary and secondary rate limits. A request
- * that runs out of retries fails with the error, or resolves to the response,
- * it would have without them. Requests are not spaced out in advance.
+ * that runs out of retries fails with the error it would have without them,
+ * or, when its response is still cut short, with an error that names the
+ * request. Requests are not spaced out in advance.
  */
 export const createOctokit = ({
   token,
@@ -180,12 +194,15 @@ export const createOctokit = ({
       try {
         const response = await request(options);
         const { url } = octokit.request.endpoint.parse(options);
-        if (
-          isCutShort(response) &&
-          !isGraphqlMutation(options) &&
-          (await waitTransient('got a response cut short', options.method, url))
-        ) {
-          continue;
+        if (isCutShort(response) && !isGraphqlMutation(options)) {
+          if (await waitTransient('got a response cut short', options.method, url)) {
+            continue;
+          }
+          // Its data is the body as a string, which a caller reading fields
+          // from it would take for missing fields and fail on later.
+          throw new Error(
+            `${options.method} ${requestPath(url)} got a response cut short, and its ${TRANSIENT_RETRIES} retries are used up.`,
+          );
         }
         const limit = requestPath(url).endsWith('/graphql') ? graphqlRateLimitOf(response) : null;
         if (limit === null || !(await waitOut(limit, options.method, url))) {

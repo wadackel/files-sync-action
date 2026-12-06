@@ -9,6 +9,9 @@ patterns:
         to: files
         exclude:
           - '*.txt'
+      # Written by .github/scripts/e2e-fixtures.sh before the sync.
+      - from: .github/fixtures/generated
+        to: files/generated
     repositories:
       - wadackel/files-sync-action-sandbox1
       - wadackel/files-sync-action-sandbox2
@@ -16,6 +19,32 @@ patterns:
       repository:
         name: 'wadackel/files-sync-action'
         url: 'https://github.com/wadackel/files-sync-action'
+    pull_request:
+      labels:
+        - 'test'
+
+  # Puts e2e/seed.txt on the base for the next pattern to delete. Only
+  # sandbox1: the base of sandbox2 stays Git's empty tree, whose tree listing
+  # GitHub answers with 404.
+  - files:
+      - from: .github/fixtures/rename.txt
+        to: e2e/seed.txt
+    repositories:
+      - wadackel/files-sync-action-sandbox1
+    branch:
+      format: main
+    pull_request:
+      disabled: true
+
+  # Deletes e2e/seed.txt and adds the same content as e2e/moved.txt, which the
+  # compare endpoint reports as one rename.
+  - files:
+      - from: .github/fixtures/rename.txt
+        to: e2e/moved.txt
+    delete_files:
+      - e2e/seed.txt
+    repositories:
+      - wadackel/files-sync-action-sandbox1
     pull_request:
       labels:
         - 'test'

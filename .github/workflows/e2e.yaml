@@ -4,9 +4,21 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+# Every run writes to the same branches of the sandbox repositories.
+concurrency:
+  group: e2e-sandbox
+  cancel-in-progress: false
 
 jobs:
   test:
+    # A pull request from a fork gets no secrets, so it cannot create the token.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5.1.0
@@ -19,8 +31,19 @@ jobs:
           private-key: ${{ secrets.GH_APP_E2E_PRIVATE_KEY }}
           owner: wadackel
 
+      - name: Generate fixtures
+        run: .github/scripts/e2e-fixtures.sh
+
       - name: Sync Files
+        id: sync
         uses: $/
         with:
           github_token: ${{ steps.generate_token.outputs.token }}
           config_file: '.github/files-sync-e2e-config.yaml'
+
+      - name: Check results
+        env:
+          GH_TOKEN: ${{ steps.generate_token.outputs.token }}
+          SYNCED_FILES: ${{ steps.sync.outputs.synced_files }}
+          PULL_REQUEST_URLS: ${{ steps.sync.outputs.pull_request_urls }}
+        run: .github/scripts/e2e-check.sh

@@ -526,7 +526,14 @@ const prJson = (number: number) => ({
   head: { sha: 'head-sha' },
   html_url: `https://github.com/owner/repo/pull/${number}`,
 });
-const filesJson: ApiResponse = [200, { files: [{ status: 'added', filename: 'a.txt' }] }];
+// A comparison whose merge base has the empty tree, which GitHub answers 404 to a listing of.
+const compareJson: ApiResponse = [
+  200,
+  {
+    merge_base_commit: { sha: 'merge-base-sha', commit: { tree: { sha: EMPTY_TREE } } },
+    files: [{ status: 'added', filename: 'a.txt' }],
+  },
+];
 const R = '/repos/owner/repo';
 
 test('with force: true, keeps the pull request head that has the synced content when the base commit has the empty tree', async () => {
@@ -537,7 +544,9 @@ test('with force: true, keeps the pull request head that has the synced content 
     [`GET ${R}/git/trees/head-tree`]: [treeJson(...syncedEntries)],
     [`GET ${R}/git/commits/base-sha`]: [commitJson('base-sha', EMPTY_TREE, [])],
     [`GET ${R}/git/trees/base-sha`]: [notFound],
-    [`GET ${R}/compare/base-sha...head-sha`]: [filesJson],
+    [`GET ${R}/compare/base-sha...head-sha`]: [compareJson],
+    [`GET ${R}/git/trees/${EMPTY_TREE}`]: [notFound],
+    [`GET ${R}/git/trees/head-sha`]: [treeJson(...syncedEntries)],
     [`PATCH ${R}/pulls/12`]: [[200, prJson(12)]],
   });
 
@@ -545,7 +554,10 @@ test('with force: true, keeps the pull request head that has the synced content 
 
   expect(api.requests).toContain(`GET ${R}/git/trees/base-sha`);
   expect(api.writes()).toEqual([`PATCH ${R}/pulls/12`]);
-  expect(result).toMatchObject({ pullRequestUrl: 'https://github.com/owner/repo/pull/12' });
+  expect(result).toEqual({
+    pullRequestUrl: 'https://github.com/owner/repo/pull/12',
+    syncedFiles: ['a.txt', 'out/b.txt'],
+  });
   expect(infoLog()).toMatchObject({ Commit: 'Skipped — the pull request branch already has the synced content.' });
 });
 
@@ -602,7 +614,9 @@ test('without a pull request, commits onto a base branch whose commit has the em
     [`POST ${R}/git/refs`]: [[201, { object: { sha: 'main-sha' } }]],
     [`POST ${R}/git/trees`]: [[201, { sha: 'new-tree', tree: [] }]],
     [`POST ${R}/git/commits`]: [[201, { sha: 'commit-sha', message: 'm' }]],
-    [`GET ${R}/compare/main-sha...commit-sha`]: [filesJson],
+    [`GET ${R}/compare/main-sha...commit-sha`]: [compareJson],
+    [`GET ${R}/git/trees/${EMPTY_TREE}`]: [notFound],
+    [`GET ${R}/git/trees/commit-sha`]: [treeJson(keepEntry)],
     [`POST ${R}/pulls`]: [[201, prJson(13)]],
   });
 
@@ -636,7 +650,9 @@ test('writes a file that is not valid UTF-8 or has a NUL byte as a blob from bas
     ],
     [`POST ${R}/git/trees`]: [[201, { sha: 'new-tree', tree: [] }]],
     [`POST ${R}/git/commits`]: [[201, { sha: 'commit-sha', message: 'm' }]],
-    [`GET ${R}/compare/main-sha...commit-sha`]: [filesJson],
+    [`GET ${R}/compare/main-sha...commit-sha`]: [compareJson],
+    [`GET ${R}/git/trees/${EMPTY_TREE}`]: [notFound],
+    [`GET ${R}/git/trees/commit-sha`]: [treeJson(keepEntry)],
     [`POST ${R}/pulls`]: [[201, prJson(13)]],
   });
   const text = { from: 'café.txt', to: 'café.txt', mode: '100644', content: Buffer.from('café ✓\n') } as const;
@@ -1088,4 +1104,44 @@ test('retries nothing when no repository failed', async () => {
 
   expect(await control.retryFailures()).toBeNull();
   expect(core.info).not.toHaveBeenCalledWith(expect.stringMatching(/^Retrying/));
+});
+
+test('lists a file deleted by delete_files in the pull request body and the synced files when GitHub pairs it with an added file as a rename', async () => {
+  const branchRef = `${R}/git/refs/heads/${BRANCH}`;
+  const readme: GitTreeEntry = { path: 'readme.md', mode: '100644', type: 'blob', sha: 'same-blob' };
+  const moved: GitTreeEntry = { ...readme, path: 'moved.md' };
+  const api = await fakeApiRepository({
+    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}/pulls`]: [[200, []]],
+    [`GET ${R}/git/ref/heads/main`]: [[200, { object: { sha: 'main-sha' } }]],
+    [`GET ${R}/git/trees/main-sha`]: [treeJson(readme)],
+    [`PATCH ${branchRef}`]: [[200, { object: { sha: 'main-sha' } }]],
+    [`POST ${R}/git/trees`]: [[201, { sha: 'new-tree', tree: [readme, moved] }]],
+    [`POST ${R}/git/commits`]: [[201, { sha: 'commit-sha', message: 'm' }]],
+    [`GET ${R}/compare/main-sha...commit-sha`]: [
+      [
+        200,
+        {
+          merge_base_commit: { sha: 'main-sha', commit: { tree: { sha: 'main-tree' } } },
+          files: [{ status: 'renamed', filename: 'moved.md', previous_filename: 'readme.md' }],
+        },
+      ],
+    ],
+    [`GET ${R}/git/trees/main-tree`]: [treeJson(readme)],
+    [`GET ${R}/git/trees/commit-sha`]: [treeJson(moved)],
+    [`POST ${R}/pulls`]: [[201, prJson(13)]],
+  });
+
+  const result = await syncRepository({
+    ...params(api.repo),
+    files: [{ from: 'moved.md', to: 'moved.md', mode: '100644', content: Buffer.from('same\n') }],
+    deleteFiles: [{ path: 'readme.md', type: 'file' }],
+  });
+
+  expect(result?.syncedFiles).toEqual(['moved.md', 'readme.md']);
+  expect(infoLog()).toMatchObject({ 'Changed Files': '2' });
+  const [request] = api.bodies[`POST ${R}/pulls`] ?? [];
+  const body = (request as { body: string }).body;
+  expect(body).toContain('### Modified Files\n\n- `moved.md`\n');
+  expect(body).toContain('### Deleted Files\n\n- `readme.md`\n');
 });

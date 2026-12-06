@@ -672,3 +672,189 @@ test('replaces an auto-merge request whose disable and enable GitHub applied bef
   expect(await fake.repo.mergePullRequest(merge({ strategy: 'squash' }))).toBe(MergeResult.Prepared);
   expect(fake.state.pulls[0]!.autoMerge).toBe('SQUASH');
 });
+
+type TreeEntry = { path: string; mode: string; type: string; sha: string };
+
+const blob = (path: string, sha: string, mode = '100644'): TreeEntry => ({ path, mode, type: 'blob', sha });
+const dir = (path: string, sha: string): TreeEntry => ({ path, mode: '040000', type: 'tree', sha });
+
+// A repository over a fake GitHub API whose comparisons answer `files` with
+// the merge base tree `mergeBase`, and whose tree listings answer one level of
+// `trees`, or every level with `recursive`, or 404 as GitHub does for the
+// empty tree. GitHub cuts short the recursive listings of `large`, and every
+// listing of `truncated`. The requests are recorded with their query.
+const treeRepository = async ({
+  trees,
+  mergeBase,
+  files = [],
+  large = [],
+  truncated = [],
+}: {
+  trees: Record<string, TreeEntry[]>;
+  mergeBase: string;
+  files?: { status: string; filename: string; previous_filename?: string }[];
+  large?: string[];
+  truncated?: string[];
+}) => {
+  const requests: string[] = [];
+  const json = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const flatten = (sha: string, prefix: string): TreeEntry[] =>
+    trees[sha]!.flatMap((e) => [
+      { ...e, path: `${prefix}${e.path}` },
+      ...(e.type === 'tree' ? flatten(e.sha, `${prefix}${e.path}/`) : []),
+    ]);
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const path = decodeURIComponent(url.pathname);
+    requests.push(`${init?.method ?? 'GET'} ${path}${url.search}`);
+    const tree = /^\/repos\/owner\/repo\/git\/trees\/(.+)$/.exec(path)?.[1];
+    if (path === '/repos/owner/repo') return json(200, { default_branch: 'main' });
+    if (path.startsWith('/repos/owner/repo/compare/')) {
+      return json(200, { merge_base_commit: { sha: 'merge-base-sha', commit: { tree: { sha: mergeBase } } }, files });
+    }
+    if (tree !== undefined && trees[tree] !== undefined) {
+      const recursive = url.searchParams.has('recursive');
+      return json(200, {
+        sha: tree,
+        truncated: truncated.includes(tree) || (recursive && large.includes(tree)),
+        tree: recursive ? flatten(tree, '') : trees[tree],
+      });
+    }
+    return json(404, { message: 'Not Found' });
+  };
+  const octokit = createOctokit({ token: 'token', baseUrl: 'https://api.github.test', fetch, sleep: async () => {} });
+  const repo = await createGitHubRepository({ octokit, name: 'owner/repo' });
+  const listings = () => requests.filter((r) => r.includes('/git/trees/'));
+  return { repo, listings };
+};
+
+test('lists a file that the comparison pairs with a deleted one as a rename as an added and a removed path', async () => {
+  const fake = await treeRepository({
+    mergeBase: 'base-tree',
+    trees: { 'base-tree': [blob('readme.md', 'same')], 'head-sha': [blob('moved.md', 'same')] },
+    files: [{ status: 'renamed', filename: 'moved.md', previous_filename: 'readme.md' }],
+  });
+
+  expect(await fake.repo.compareCommits('base-sha', 'head-sha')).toEqual([
+    { status: 'added', filename: 'moved.md' },
+    { status: 'removed', filename: 'readme.md' },
+  ]);
+  // The trees are those of the merge base and the head.
+  expect(fake.listings()).toEqual([
+    'GET /repos/owner/repo/git/trees/base-tree?recursive=true',
+    'GET /repos/owner/repo/git/trees/head-sha?recursive=true',
+  ]);
+});
+
+test('lists every file of a diff over the 300 files the comparison holds', async () => {
+  const many = Array.from({ length: 450 }, (_, i) => blob(`f-${String(i).padStart(3, '0')}.txt`, `blob-${i}`));
+  const fake = await treeRepository({
+    mergeBase: 'base-tree',
+    trees: {
+      'base-tree': [blob('README.md', 'readme')],
+      'head-sha': [blob('README.md', 'readme'), dir('many', 'many-tree')],
+      'many-tree': many,
+    },
+    files: many.slice(0, 300).map((e) => ({ status: 'added', filename: `many/${e.path}` })),
+  });
+
+  const diff = await fake.repo.compareCommits('base-sha', 'head-sha');
+
+  expect(diff).toHaveLength(450);
+  expect(diff.every((d) => d.status === 'added' && d.filename.startsWith('many/'))).toBe(true);
+  expect(diff.at(-1)).toEqual({ status: 'added', filename: 'many/f-449.txt' });
+});
+
+const nested = {
+  'base-tree': [dir('dir', 'dir-1'), dir('same', 'same-tree'), blob('z.txt', 'z')],
+  'head-sha': [dir('dir', 'dir-2'), dir('same', 'same-tree'), blob('z.txt', 'z')],
+  'dir-1': [blob('gone.txt', 'gone'), blob('x.txt', 'x-1')],
+  'dir-2': [dir('sub', 'sub-tree'), blob('x.txt', 'x-2')],
+  'same-tree': [blob('kept.txt', 'kept')],
+  'sub-tree': [blob('new.txt', 'new')],
+};
+const nestedDiff = [
+  { status: 'removed', filename: 'dir/gone.txt' },
+  { status: 'added', filename: 'dir/sub/new.txt' },
+  { status: 'modified', filename: 'dir/x.txt' },
+];
+
+test('lists the files of nested directories from two recursive listings, sorted by path', async () => {
+  const fake = await treeRepository({ mergeBase: 'base-tree', trees: nested });
+
+  expect(await fake.repo.compareCommits('base-sha', 'head-sha')).toEqual(nestedDiff);
+  expect(fake.listings()).toHaveLength(2);
+});
+
+test('lists the trees level by level, only where the subtree SHAs differ, when GitHub cuts short a recursive listing', async () => {
+  const fake = await treeRepository({ mergeBase: 'base-tree', trees: nested, large: ['head-sha'] });
+
+  expect(await fake.repo.compareCommits('base-sha', 'head-sha')).toEqual(nestedDiff);
+  expect(fake.listings()).toEqual([
+    'GET /repos/owner/repo/git/trees/base-tree?recursive=true',
+    'GET /repos/owner/repo/git/trees/head-sha?recursive=true',
+    'GET /repos/owner/repo/git/trees/base-tree',
+    'GET /repos/owner/repo/git/trees/head-sha',
+    'GET /repos/owner/repo/git/trees/dir-1',
+    'GET /repos/owner/repo/git/trees/dir-2',
+    'GET /repos/owner/repo/git/trees/sub-tree',
+  ]);
+});
+
+test.each([
+  { listing: 'recursive listings', large: [] },
+  { listing: 'level-by-level listings', large: ['base-tree'] },
+])(
+  'lists a file replaced by a directory, a directory replaced by a file, and a changed mode from $listing',
+  async ({ large }) => {
+    const fake = await treeRepository({
+      mergeBase: 'base-tree',
+      large,
+      trees: {
+        'base-tree': [blob('a', 'a-blob'), dir('b', 'b-tree'), blob('run.sh', 'run')],
+        'head-sha': [dir('a', 'a-tree'), blob('b', 'b-blob'), blob('run.sh', 'run', '100755')],
+        'a-tree': [blob('inner.txt', 'inner')],
+        'b-tree': [blob('old.txt', 'old')],
+      },
+    });
+
+    expect(await fake.repo.compareCommits('base-sha', 'head-sha')).toEqual([
+      { status: 'removed', filename: 'a' },
+      { status: 'added', filename: 'a/inner.txt' },
+      { status: 'added', filename: 'b' },
+      { status: 'removed', filename: 'b/old.txt' },
+      { status: 'modified', filename: 'run.sh' },
+    ]);
+  },
+);
+
+test('lists every file of the head as added when the merge base has the empty tree', async () => {
+  const fake = await treeRepository({
+    mergeBase: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+    trees: { 'head-sha': [blob('a.txt', 'a')] },
+  });
+
+  expect(await fake.repo.compareCommits('base-sha', 'head-sha')).toEqual([{ status: 'added', filename: 'a.txt' }]);
+});
+
+test('lists nothing when the head has the tree of the merge base', async () => {
+  const fake = await treeRepository({
+    mergeBase: 'base-tree',
+    trees: { 'base-tree': [dir('dir', 'dir-tree')], 'head-sha': [dir('dir', 'dir-tree')], 'dir-tree': [] },
+  });
+
+  expect(await fake.repo.compareCommits('base-sha', 'head-sha')).toEqual([]);
+});
+
+test('rejects when GitHub cuts short the listing of one level of a tree', async () => {
+  const fake = await treeRepository({
+    mergeBase: 'base-tree',
+    trees: { 'base-tree': [], 'head-sha': [blob('a.txt', 'a')] },
+    truncated: ['head-sha'],
+  });
+
+  expect(await rejectionOf(fake.repo.compareCommits('base-sha', 'head-sha'))).toBe(
+    'Error: GitHub cut short the listing of the tree head-sha.',
+  );
+});

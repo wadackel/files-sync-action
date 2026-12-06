@@ -89,7 +89,7 @@ The main execution flow:
    - Read whether the PR head (or, without a PR, the base branch) already has the synced content, comparing Git blob SHAs and modes from tree listings (`src/tree.ts`); without a PR and with the content there, stop without writing anything
    - Create the branch when there is no PR
    - Commit files (force mode overwrites from base, otherwise from head), unless the existing PR head already has the synced content
-   - Compare commits to detect changes
+   - List the changed paths (`compareCommits()`): the merge base comes from the compare endpoint, and the paths from recursive listings of the trees of the merge base and the commit (level by level, only where subtree SHAs differ, when GitHub cuts one short), since the compare file list shows a delete paired with an add as one rename and stops at 300 files
    - Create/update PR, add labels/reviewers/assignees
    - Optionally merge PR based on merge configuration
 7. **Output**: Return PR URLs and synced file list

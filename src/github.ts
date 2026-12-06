@@ -127,6 +127,11 @@ export type GitHubRepository = {
   getCommit: (sha: string) => Promise<GitCommit>;
   /** Creates a commit of `tree` on `parent` and moves `branch` to it. */
   commit: (params: GitHubRepositoryCommitParams) => Promise<Commit>;
+  /**
+   * Lists every file path that differs between the merge base of the two
+   * commits and `head`, as a pull request from `head` to `base` shows them,
+   * sorted by path. A moved file is a removed path and an added one.
+   */
   compareCommits: (base: string, head: string) => Promise<CommitDiffEntry[]>;
   findExistingPullRequestByBranch: (branch: string) => Promise<PullRequest | null>;
   closePullRequest: (number: number) => Promise<void>;
@@ -217,16 +222,92 @@ export const createGitHubRepository = async ({
   // GitHub answers 404 to a listing of the empty tree, though it exists, and
   // also to a repository the token cannot read. So a 404 counts as an empty
   // listing only when the SHA is the empty tree or a commit of it.
-  const listTree = async (sha: string) => {
+  const listTree = async (sha: string, recursive: boolean): Promise<GitTree> => {
     try {
-      const { data } = await octokit.rest.git.getTree({ ...defaults, recursive: 'true', tree_sha: sha });
-      return { truncated: data.truncated, tree: data.tree };
+      const { data } = await octokit.rest.git.getTree({
+        ...defaults,
+        ...(recursive ? { recursive: 'true' } : {}),
+        tree_sha: sha,
+      });
+      return {
+        truncated: data.truncated,
+        entries: data.tree.flatMap(({ path, mode, type, sha }) =>
+          path !== undefined && mode !== undefined && type !== undefined && sha !== undefined
+            ? [{ path, mode, type, sha }]
+            : [],
+        ),
+      };
     } catch (e) {
       if (isHttpError(e) && e.status === 404 && (await isEmptyTree(sha))) {
-        return { truncated: false, tree: [] };
+        return { truncated: false, entries: [] };
       }
       throw e;
     }
+  };
+
+  // The files (blobs and submodules) that differ between two listings, by path.
+  const diffFiles = (before: GitTreeEntry[], after: GitTreeEntry[], prefix: string): CommitDiffEntry[] => {
+    const files = (entries: GitTreeEntry[]) =>
+      new Map(entries.filter((e) => e.type !== 'tree').map((e) => [e.path, `${e.type} ${e.mode} ${e.sha}`]));
+    const a = files(before);
+    const b = files(after);
+    const diff: CommitDiffEntry[] = [];
+    for (const [path, entry] of a) {
+      const other = b.get(path);
+      if (other === undefined) {
+        diff.push({ status: 'removed', filename: `${prefix}${path}` });
+      } else if (other !== entry) {
+        diff.push({ status: 'modified', filename: `${prefix}${path}` });
+      }
+    }
+    for (const path of b.keys()) {
+      if (!a.has(path)) {
+        diff.push({ status: 'added', filename: `${prefix}${path}` });
+      }
+    }
+    return diff;
+  };
+
+  // Lists the files that differ between two trees one level at a time (tree
+  // or commit SHAs, null for none), descending only into subtrees whose SHAs
+  // differ. Rejects when GitHub cuts short even the listing of one level.
+  const descendTrees = async (base: string | null, head: string | null, prefix: string): Promise<CommitDiffEntry[]> => {
+    const level = async (sha: string | null) => {
+      if (sha === null) {
+        return [];
+      }
+      const tree = await listTree(sha, false);
+      if (tree.truncated) {
+        throw new Error(`GitHub cut short the listing of the tree ${sha}.`);
+      }
+      return tree.entries;
+    };
+    const subtrees = (entries: GitTreeEntry[]) =>
+      new Map(entries.filter((e) => e.type === 'tree').map((e) => [e.path, e.sha]));
+
+    const before = await level(base);
+    const after = await level(head);
+    const diff = diffFiles(before, after, prefix);
+    const a = subtrees(before);
+    const b = subtrees(after);
+    for (const path of new Set([...a.keys(), ...b.keys()])) {
+      if (a.get(path) !== b.get(path)) {
+        diff.push(...(await descendTrees(a.get(path) ?? null, b.get(path) ?? null, `${prefix}${path}/`)));
+      }
+    }
+    return diff;
+  };
+
+  // Two recursive listings cost two requests however many directories
+  // changed; only when GitHub cuts one short (past 100,000 entries or 7 MB)
+  // are the trees listed level by level instead.
+  const diffTrees = async (base: string, head: string): Promise<CommitDiffEntry[]> => {
+    const before = await listTree(base, true);
+    const after = await listTree(head, true);
+    if (before.truncated || after.truncated) {
+      return descendTrees(base, head, '');
+    }
+    return diffFiles(before.entries, after.entries, '');
   };
 
   const { data: repo } = await octokit.rest.repos.get(defaults);
@@ -494,7 +575,7 @@ export const createGitHubRepository = async ({
         // HttpError: GitRPC::BadObjectState
 
         // Get the entire tree of the parent commit
-        const originTree = await listTree(parent);
+        const originTree = await listTree(parent, true);
         if (originTree.truncated) {
           core.info(
             'The tree in the requested repository was truncated due to size. This may cause issues with the deletion of files.',
@@ -506,11 +587,11 @@ export const createGitHubRepository = async ({
         }
 
         core.debug(`Listing files present in the tree of the parent commit:`);
-        originTree.tree.map((treeFile) => {
+        originTree.entries.map((treeFile) => {
           core.debug(`Tree file: ${JSON.stringify(treeFile.path)}`);
         });
 
-        filesToDelete = originTree.tree.reduce((acc: CommitDeleteFile[], treeFile) => {
+        filesToDelete = originTree.entries.reduce((acc: CommitDeleteFile[], treeFile) => {
           const fileToDelete = deleteFiles.find((f) => f.path === treeFile.path);
           if (fileToDelete !== undefined) {
             core.info(`Delete: file: ${fileToDelete.path} is present and will be deleted`);
@@ -540,18 +621,7 @@ export const createGitHubRepository = async ({
       return newTree.sha;
     },
 
-    getTree: async (sha) => {
-      const tree = await listTree(sha);
-
-      return {
-        truncated: tree.truncated,
-        entries: tree.tree.flatMap(({ path, mode, type, sha }) =>
-          path !== undefined && mode !== undefined && type !== undefined && sha !== undefined
-            ? [{ path, mode, type, sha }]
-            : [],
-        ),
-      };
-    },
+    getTree: (sha) => listTree(sha, true),
 
     getCommit: async (sha) => {
       const { data: commit } = await octokit.rest.git.getCommit({
@@ -595,13 +665,12 @@ export const createGitHubRepository = async ({
     },
 
     compareCommits: async (base, head) => {
-      const { data: diff } = await octokit.rest.repos.compareCommits({
-        ...defaults,
-        base,
-        head,
-      });
-
-      return diff.files!;
+      // Only the merge base is taken from the comparison: its file list pairs
+      // a deleted file with an added one of the same content as one rename,
+      // and holds at most 300 files, even when paginated.
+      const { data } = await octokit.rest.repos.compareCommits({ ...defaults, base, head });
+      const diff = await diffTrees(data.merge_base_commit.commit.tree.sha, head);
+      return diff.sort((a, b) => (a.filename < b.filename ? -1 : 1));
     },
 
     findExistingPullRequestByBranch: findOpenPullRequest,

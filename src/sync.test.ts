@@ -72,7 +72,9 @@ const createRepo = (overrides: Partial<GitHubRepository> = {}): GitHubRepository
   owner: 'owner',
   name: 'repo',
   baseBranch: 'main',
+  defaultBranch: 'main',
   findExistingPullRequestByBranch: vi.fn(async () => null),
+  getBranch: vi.fn(async () => null),
   getBaseBranch: vi.fn(async () => ({ name: 'main', sha: 'branch-sha' })),
   // Every tree is one the synced files are not in yet.
   getTree: vi.fn(async () => listing(keepEntry, oldEntry)),
@@ -869,6 +871,97 @@ test.each([
   }
 });
 
+test.each([{ disabled: false }, { disabled: true }])(
+  'with pull_request.disabled: $disabled, fails before any request when the branch is the default branch and the base is another branch',
+  async ({ disabled }) => {
+    const repo = createRepo({ baseBranch: 'dev', defaultBranch: 'main' });
+
+    const error = await syncRepository(params(repo, { branch: { format: 'main' }, pull_request: { disabled } })).catch(
+      (e: unknown) => e,
+    );
+
+    expect(error).toBeInstanceOf(ContextError);
+    expect((error as ContextError).message).toBe(
+      'patterns.0 owner/repo - Sync branch error: Error: The branch "main" is the default branch of the repository, which the sync branch would reset to the base branch "dev". Give branch.format another branch name.',
+    );
+    expect(repo.getBaseBranch).not.toHaveBeenCalled();
+    expect(repo.findExistingPullRequestByBranch).not.toHaveBeenCalled();
+    for (const [name, fn] of Object.entries(writesOf(repo))) {
+      expect(fn, name).not.toHaveBeenCalled();
+    }
+  },
+);
+
+// A sync branch pushed by an earlier run: one commit on the base, whose tree writes the synced files.
+const pushedRepo = (parents: string[]) =>
+  createRepo({
+    getBranch: vi.fn(async (name: string) => ({ name, sha: 'pushed-sha' })),
+    getCommit: vi.fn(async (sha: string) => ({ sha, message: 'sync', tree: 'pushed-tree', parents, verified: false })),
+    getTree: vi.fn(async (sha: string) =>
+      sha === 'pushed-tree' ? listing(keepEntry, ...syncedEntries) : listing(keepEntry, oldEntry),
+    ),
+  });
+
+test('with pull_request.disabled, sends no write when the branch is still the commit of an earlier run on the base', async () => {
+  const repo = pushedRepo(['branch-sha']);
+
+  const result = await syncRepository(params(repo, { pull_request: { disabled: true } }));
+
+  expect(repo.getBranch).toHaveBeenCalledWith(BRANCH);
+  expect(repo.getCommit).toHaveBeenCalledWith('pushed-sha');
+  for (const [name, fn] of Object.entries(writesOf(repo))) {
+    expect(fn, name).not.toHaveBeenCalled();
+  }
+  expect(repo.compareCommits).toHaveBeenCalledWith('branch-sha', 'pushed-sha');
+  expect(result).toEqual({ pullRequestUrl: null, syncedFiles: ['a.txt', 'out/b.txt', 'old.txt'] });
+  expect(infoLog()).toMatchObject({
+    'Branch SHA': 'pushed-sha',
+    'Commit SHA': 'pushed-sha',
+    Commit: 'Skipped — the sync branch already has the synced content.',
+  });
+});
+
+test('with pull_request.disabled, resets and commits when the base moved since the earlier run', async () => {
+  const repo = pushedRepo(['older-base-sha']);
+
+  await syncRepository(params(repo, { pull_request: { disabled: true } }));
+
+  expect(repo.createBranch).toHaveBeenCalledWith(BRANCH);
+  expect(repo.commit).toHaveBeenCalledWith(expect.objectContaining({ parent: 'branch-sha', branch: BRANCH }));
+});
+
+test('with pull_request.disabled, resets and commits when the earlier commit also changed a file of its own', async () => {
+  const extraEntry: GitTreeEntry = { path: 'extra.txt', mode: '100644', type: 'blob', sha: 'extra-blob' };
+  const repo = createRepo({
+    getBranch: vi.fn(async (name: string) => ({ name, sha: 'pushed-sha' })),
+    getCommit: vi.fn(async (sha: string) => ({
+      sha,
+      message: 'sync',
+      tree: 'pushed-tree',
+      parents: ['branch-sha'],
+      verified: false,
+    })),
+    getTree: vi.fn(async (sha: string) =>
+      sha === 'pushed-tree' ? listing(keepEntry, extraEntry, ...syncedEntries) : listing(keepEntry, oldEntry),
+    ),
+  });
+
+  await syncRepository(params(repo, { pull_request: { disabled: true } }));
+
+  expect(repo.createBranch).toHaveBeenCalledWith(BRANCH);
+  expect(repo.commit).toHaveBeenCalledOnce();
+});
+
+test('with pull_request.disabled and signing, resets and commits when the earlier commit is not verified', async () => {
+  const repo = pushedRepo(['branch-sha']);
+  const sign: CommitSignature = { username: 'bot', email: 'bot@example.com', privateKey: {} as PrivateKey };
+
+  await syncRepository({ ...params(repo, { pull_request: { disabled: true } }), sign });
+
+  expect(repo.createBranch).toHaveBeenCalledWith(BRANCH);
+  expect(repo.commit).toHaveBeenCalledWith(expect.objectContaining({ sign }));
+});
+
 test('with pull_request.disabled and the base as the branch, commits onto the base without moving it back', async () => {
   const repo = createRepo();
 
@@ -1164,6 +1257,22 @@ test('accepts targets that use different branches or different repositories', ()
       { index: 2, name: 'other/target', branch: 'files-sync/source-repo-1' },
     ]),
   ).not.toThrow();
+});
+
+test('rejects a target whose branch is the target branch of another target in the same repository', () => {
+  expect(() =>
+    checkSyncBranches([
+      { index: 0, name: 'acme/target@release', branch: 'files-sync/source-repo-0' },
+      { index: 1, name: 'ACME/target', branch: 'release' },
+      { index: 2, name: 'acme/other', branch: 'release' },
+    ]),
+  ).toThrow(
+    /^Sync branch conflict: these targets may reset the target branch of another target and drop its commits:\n {2}- patterns\.1 "ACME\/target" uses the branch "release", which patterns\.0 "acme\/target@release" synchronizes into\nGive branch\.format a branch that no target in the repository uses after "@"\.$/,
+  );
+});
+
+test('accepts a target whose branch is its own target branch, which only pull_request.disabled lets it push to', () => {
+  expect(() => checkSyncBranches([{ index: 0, name: 'acme/target@release', branch: 'release' }])).not.toThrow();
 });
 
 // Runs the syncs the way `run()` does: one after another, stopping when told to.

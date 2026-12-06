@@ -116,8 +116,12 @@ export type GitHubRepository = {
   name: string;
   /** The branch pull requests are opened against: the branch after `@` in the repository name, or the default branch. */
   baseBranch: string;
+  /** The repository's default branch, which is also `baseBranch` unless the repository name has `@`. */
+  defaultBranch: string;
   /** Reads the head of the branch pull requests are opened against. */
   getBaseBranch: () => Promise<Branch>;
+  /** Reads the head of the branch, or null when it does not exist. */
+  getBranch: (name: string) => Promise<Branch | null>;
   /** Moves the branch to the base branch's head, creating it when it does not exist. */
   createBranch: (name: string) => Promise<Branch>;
   /** Deletes the branch. A branch that no longer exists counts as deleted. */
@@ -491,8 +495,22 @@ export const createGitHubRepository = async ({
     owner: defaults.owner,
     name: defaults.repo,
     baseBranch: targetBranch,
+    defaultBranch: repo.default_branch,
 
     getBaseBranch,
+
+    getBranch: async (name) => {
+      try {
+        const { data } = await octokit.rest.git.getRef({ ...defaults, ref: `heads/${name}` });
+        return { name, sha: data.object.sha };
+      } catch (e) {
+        // The repository was read already, so a 404 is a missing branch, not an unreadable repository.
+        if (isHttpError(e) && e.status === 404) {
+          return null;
+        }
+        throw e;
+      }
+    },
 
     createBranch: async (name) => {
       const base = await getBaseBranch();

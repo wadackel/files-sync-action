@@ -52170,7 +52170,21 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
         owner: defaults.owner,
         name: defaults.repo,
         baseBranch: targetBranch,
+        defaultBranch: repo.default_branch,
         getBaseBranch,
+        getBranch: async (name) => {
+            try {
+                const { data } = await octokit.rest.git.getRef({ ...defaults, ref: `heads/${name}` });
+                return { name, sha: data.object.sha };
+            }
+            catch (e) {
+                // The repository was read already, so a 404 is a missing branch, not an unreadable repository.
+                if ((0,errors/* isHttpError */.d)(e) && e.status === 404) {
+                    return null;
+                }
+                throw e;
+            }
+        },
         createBranch: async (name) => {
             const base = await getBaseBranch();
             const moveRef = async () => {
@@ -83662,12 +83676,16 @@ const uniqueRepositories = ({ index, repositories, warn, }) => {
  * For the same reason, two targets with `pull_request.disabled` conflict even
  * when their branch is the base, which both would push to without losing
  * commits: a branch that is not the base is reset to the base by each of them.
+ *
+ * Also throws when a target's branch is the target branch after `@` of
+ * another target in the same repository: the sync branch is reset to its own
+ * base before the commit, which would drop the commits of that target branch.
  */
 const checkSyncBranches = (targets) => {
+    const parsedTargets = targets.map((target) => ({ target, parsed: parseConfiguredRepository(target.name) }));
     const firstByKey = new Map();
     const conflicts = [];
-    for (const target of targets) {
-        const parsed = parseConfiguredRepository(target.name);
+    for (const { target, parsed } of parsedTargets) {
         const repository = `${parsed.owner}/${parsed.repo}`;
         const key = JSON.stringify([repositoryKey(parsed), target.branch]);
         const first = firstByKey.get(key);
@@ -83677,20 +83695,47 @@ const checkSyncBranches = (targets) => {
         }
         conflicts.push(`patterns.${first.index} "${first.name}" and patterns.${target.index} "${target.name}" both use the branch "${target.branch}" in ${repository}`);
     }
+    const baseOwners = new Map();
+    for (const { target, parsed } of parsedTargets) {
+        if (parsed.branch !== undefined) {
+            const key = JSON.stringify([repositoryKey(parsed), parsed.branch]);
+            if (!baseOwners.has(key)) {
+                baseOwners.set(key, target);
+            }
+        }
+    }
+    const resets = [];
+    for (const { target, parsed } of parsedTargets) {
+        const owner = baseOwners.get(JSON.stringify([repositoryKey(parsed), target.branch]));
+        if (owner !== undefined && parsed.branch !== target.branch) {
+            resets.push(`patterns.${target.index} "${target.name}" uses the branch "${target.branch}", which patterns.${owner.index} "${owner.name}" synchronizes into`);
+        }
+    }
+    const sections = [];
     if (conflicts.length > 0) {
-        throw new Error([
+        sections.push([
             "Sync branch conflict: these targets would share one branch and one pull request, and overwrite each other's commits:",
             ...conflicts.map((c) => `  - ${c}`),
             'Give each pattern a branch of its own (keep <%- index %> in branch.format). To sync a repository to more than one target branch, put each "owner/repo" or "owner/repo@branch" in a pattern of its own.',
         ].join('\n'));
     }
+    if (resets.length > 0) {
+        sections.push([
+            'Sync branch conflict: these targets may reset the target branch of another target and drop its commits:',
+            ...resets.map((c) => `  - ${c}`),
+            'Give branch.format a branch that no target in the repository uses after "@".',
+        ].join('\n'));
+    }
+    if (sections.length > 0) {
+        throw new Error(sections.join('\n'));
+    }
 };
 /**
- * Whether the existing pull request's head may stay as it is when it has the
- * synced content: with `force`, it must be a single commit on the base; with
- * `sign`, it must be verified, as every commit the action creates is.
+ * Whether a branch head may stay as it is when it has the synced content:
+ * with `force`, it must be a single commit on `base`; with `sign`, it must be
+ * verified, as every commit the action creates is.
  */
-const canKeepHead = ({ head, pr, force, sign, }) => (!force || (head.parents.length === 1 && head.parents[0] === pr.base.sha)) && (sign === null || head.verified);
+const canKeepHead = ({ head, base, force, sign, }) => (!force || (head.parents.length === 1 && head.parents[0] === base)) && (sign === null || head.verified);
 /**
  * Whether writing the files onto `base` and deleting the paths gives the tree
  * of `head`, read from tree listings without writing anything. Returns null
@@ -83733,15 +83778,22 @@ const commitUnlessSynced = async ({ repo, head, parent, files, deleteFiles, ...p
  * content, returns null without writing anything.
  *
  * With `pull_request.disabled`, no pull request is looked up, opened or
- * closed: the branch is only pushed, and may then be the base branch itself,
- * which is never deleted. Without it, a branch that is the base fails before
- * any write.
+ * closed: the branch is only pushed, and left as it is when an earlier run
+ * pushed the same content. It may then be the base branch itself, which is
+ * never deleted. Without it, a branch that is the base fails before any write,
+ * and so does, in any case, a branch that is the default branch but not the
+ * base.
  */
 const syncRepository = async ({ repo, name, index, config: cfg, templates, files, deleteFiles, sign, }) => {
     const id = `patterns.${index} ${name}`;
     const { branch, commitMessage: message, pullRequest: prTemplates } = templates;
     (0,log/* info */.pq)('Repository', name);
     (0,log/* info */.pq)('Branch', branch);
+    // A sync branch is reset to the base before the commit, which would drop the
+    // commits of the default branch when the base is another branch.
+    if (branch === repo.defaultBranch && branch !== repo.baseBranch) {
+        throw new errors/* ContextError */.af(`${id} - Sync branch error: `, new Error(`The branch "${branch}" is the default branch of the repository, which the sync branch would reset to the base branch "${repo.baseBranch}". Give branch.format another branch name.`));
+    }
     // A commit on the base branch lands without review, so it is pushed there
     // only when no pull request is wanted, and never by moving the base back.
     const toBase = branch === repo.baseBranch;
@@ -83786,6 +83838,20 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
         core/* info */.pq('If pushing to .github/workflows, make sure the github token has the "workflow" scope. See: https://github.com/wadackel/files-sync-action?tab=readme-ov-file#authentication');
         return (0,errors/* rethrow */.AL)(`${id} - Commit error: `)(e);
     });
+    // The head of the branch when it is a single commit on the base that writes
+    // exactly the synced files, as the commit of an earlier run is; otherwise null.
+    const readPushedHead = async (base) => {
+        const current = await repo.getBranch(branch).catch(checkError);
+        if (current === null) {
+            return null;
+        }
+        const head = await repo.getCommit(current.sha).catch(checkError);
+        if (!canKeepHead({ head, base, force: true, sign })) {
+            return null;
+        }
+        const synced = await hasSyncedContent({ repo, head: head.tree, base, files: commitFiles, deletePaths }).catch(checkError);
+        return synced === true ? head : null;
+    };
     // Read whether the content is already there, then commit files unless it is
     let parent;
     let commit;
@@ -83795,7 +83861,9 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
         (0,log/* info */.pq)('Existing Pull Request', existingPr.html_url);
         (0,log/* info */.pq)('Branch SHA', parent);
         const head = await repo.getCommit(existingPr.head.sha).catch(checkError);
-        const keptHead = canKeepHead({ head, pr: existingPr, force: cfg.pull_request.force, sign }) ? head : null;
+        const keptHead = canKeepHead({ head, base: existingPr.base.sha, force: cfg.pull_request.force, sign })
+            ? head
+            : null;
         const synced = keptHead !== null &&
             (await hasSyncedContent({
                 repo,
@@ -83827,10 +83895,21 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
             ({ commit, created } = await commitOnto(parent, head));
         }
         else {
-            const b = await repo.createBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Create branch error: `));
-            parent = b.sha;
-            (0,log/* info */.pq)('Branch SHA', parent);
-            ({ commit, created } = await commitOnto(parent, null));
+            // Without a pull request to compare with, a branch pushed by an earlier
+            // run would get a new commit on every run, each one starting the push
+            // workflows of the repository.
+            const pushedHead = prTemplates === null ? await readPushedHead(base.sha) : null;
+            if (pushedHead !== null) {
+                parent = base.sha;
+                (0,log/* info */.pq)('Branch SHA', pushedHead.sha);
+                ({ commit, created } = { commit: pushedHead, created: false });
+            }
+            else {
+                const b = await repo.createBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Create branch error: `));
+                parent = b.sha;
+                (0,log/* info */.pq)('Branch SHA', parent);
+                ({ commit, created } = await commitOnto(parent, null));
+            }
         }
     }
     core/* debug */.Yz(`commit: ${(0,log/* json */.Pq)(commit)}`);
@@ -83839,7 +83918,14 @@ const syncRepository = async ({ repo, name, index, config: cfg, templates, files
         (0,log/* info */.pq)('Commit', `"${commit.message}"`);
     }
     else {
-        (0,log/* info */.pq)('Commit', `Skipped — the ${toBase ? 'base' : 'pull request'} branch already has the synced content.`);
+        let kept = 'pull request';
+        if (toBase) {
+            kept = 'base';
+        }
+        else if (prTemplates === null) {
+            kept = 'sync';
+        }
+        (0,log/* info */.pq)('Commit', `Skipped — the ${kept} branch already has the synced content.`);
     }
     const diff = await repo
         .compareCommits(existingPr !== null ? existingPr.base.sha : parent, commit.sha)

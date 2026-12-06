@@ -1,12 +1,6 @@
 import * as core from '@actions/core';
 import ejs from 'ejs';
-import {
-  parseRepositoryName,
-  REPOSITORY_NAME_FORMAT,
-  type PatternConfig,
-  type RepositoryName,
-  type SettingsConfig,
-} from './config.js';
+import type { PatternConfig, SettingsConfig } from './config.js';
 import {
   GH_REPOSITORY,
   GH_RUN_ID,
@@ -238,112 +232,108 @@ export const renderPatternTemplates = ({ config, index }: { config: EntryConfig;
   return { branch, commitMessage, pullRequest };
 };
 
-const parseConfiguredRepository = (name: string): RepositoryName => {
-  const parsed = parseRepositoryName(name);
-  if (parsed === undefined) {
-    throw new Error(`Repository name must be in the ${REPOSITORY_NAME_FORMAT} format, not "${name}"`);
-  }
-  return parsed;
-};
-
-// GitHub matches owner and repository names in any case.
-const repositoryKey = ({ owner, repo }: RepositoryName) => `${owner}/${repo}`.toLowerCase();
-
-/**
- * The repositories of one pattern without the entries that repeat an earlier
- * one: the same owner and repository in any case, with the same target branch
- * part. Each dropped entry is reported through `warn`, since synchronizing it
- * again would only repeat the same target.
- */
-export const uniqueRepositories = ({
-  index,
-  repositories,
-  warn,
-}: {
-  index: number;
-  repositories: string[];
-  warn: (message: string) => void;
-}): string[] => {
-  const firstByKey = new Map<string, string>();
-  for (const name of repositories) {
-    const parsed = parseConfiguredRepository(name);
-    const key = JSON.stringify([repositoryKey(parsed), parsed.branch ?? null]);
-    const first = firstByKey.get(key);
-    if (first === undefined) {
-      firstByKey.set(key, name);
-    } else {
-      warn(`patterns.${index} - "${name}" repeats "${first}" in the repositories, so it is synchronized once.`);
-    }
-  }
-  return [...firstByKey.values()];
-};
-
-export type SyncTarget = {
+/** A target (a pattern and one of its repositories) with its repository read from GitHub. */
+export type ResolvedTarget = {
   /** The index of the pattern in the configuration. */
   index: number;
   /** The repository as written in the configuration. */
   name: string;
+  repo: GitHubRepository;
   branch: string;
-  /** `pull_request.disabled` of the pattern, which alone allows pushing to the target branch itself. */
+  /** `pull_request.disabled` of the pattern, which alone allows pushing to the base branch itself. */
   disabled: boolean;
 };
 
+declare const checked: unique symbol;
+
 /**
- * Throws when two targets would synchronize through the same branch of one
- * repository: they would share one pull request, and each would overwrite the
- * other's commits. `owner/repo` and `owner/repo@main` conflict even when
- * main is the default branch, which is not known before the first request.
- * For the same reason, two targets with `pull_request.disabled` conflict even
- * when their branch is the base, which both would push to without losing
- * commits: a branch that is not the base is reset to the base by each of them.
- *
- * Also throws when a target's branch is the target branch after `@` of
- * another target in the same repository: the sync branch is reset to its own
- * base before the commit, which would drop the commits of that target branch.
- * And when a target's branch is its own target branch after `@` without
- * `pull_request.disabled`, which `syncRepository()` would reject anyway after
- * the repositories before it were written to.
+ * A target that passed `checkTargets()`, which alone makes one, so that
+ * `syncRepository()` cannot write to a target the checks have not seen.
  */
-export const checkSyncBranches = (targets: SyncTarget[]): void => {
-  const parsedTargets = targets.map((target) => ({ target, parsed: parseConfiguredRepository(target.name) }));
+export type CheckedTarget = Readonly<ResolvedTarget> & {
+  /** Whether the branch is the base branch, which the files are then committed onto. */
+  readonly toBase: boolean;
+  readonly [checked]: true;
+};
 
-  const firstByKey = new Map<string, SyncTarget>();
-  const conflicts: string[] = [];
-  for (const { target, parsed } of parsedTargets) {
-    const repository = `${parsed.owner}/${parsed.repo}`;
-    const key = JSON.stringify([repositoryKey(parsed), target.branch]);
-    const first = firstByKey.get(key);
+// GitHub matches owner and repository names in any case, and answers a
+// renamed or transferred repository under its current name.
+const repositoryKey = (repo: GitHubRepository) => repo.fullName.toLowerCase();
+
+const describeTarget = (target: ResolvedTarget) => `patterns.${target.index} "${target.name}"`;
+
+/**
+ * Checks all targets together before anything is written, and returns the
+ * ones to synchronize. A target that repeats an earlier one of the same pattern
+ * (the same repository and base branch, however it is written) is dropped with
+ * a warning. Throws, listing every problem, when:
+ * - two targets would use the same branch in one repository: they would share
+ *   one pull request and overwrite each other's commits;
+ * - a target's branch is another target's base branch or the default branch,
+ *   but not its own base branch: the sync branch is reset to its own base
+ *   before the commit, which would drop the commits of that branch;
+ * - a target's branch is its own base branch without `pull_request.disabled`:
+ *   the files would be committed to it without a pull request.
+ */
+export const checkTargets = ({
+  targets,
+  warn,
+}: {
+  targets: ResolvedTarget[];
+  warn: (message: string) => void;
+}): CheckedTarget[] => {
+  const unique: ResolvedTarget[] = [];
+  const firstByTarget = new Map<string, ResolvedTarget>();
+  for (const target of targets) {
+    const key = JSON.stringify([target.index, repositoryKey(target.repo), target.repo.baseBranch]);
+    const first = firstByTarget.get(key);
     if (first === undefined) {
-      firstByKey.set(key, target);
-      continue;
+      firstByTarget.set(key, target);
+      unique.push(target);
+    } else {
+      warn(
+        `patterns.${target.index} - "${target.name}" is the same target as "${first.name}" (${target.repo.fullName}, base branch "${target.repo.baseBranch}"), so it is synchronized once.`,
+      );
     }
-    conflicts.push(
-      `patterns.${first.index} "${first.name}" and patterns.${target.index} "${target.name}" both use the branch "${target.branch}" in ${repository}`,
-    );
   }
 
-  const baseOwners = new Map<string, SyncTarget>();
-  for (const { target, parsed } of parsedTargets) {
-    if (parsed.branch !== undefined) {
-      const key = JSON.stringify([repositoryKey(parsed), parsed.branch]);
-      if (!baseOwners.has(key)) {
-        baseOwners.set(key, target);
-      }
+  const conflicts: string[] = [];
+  const firstByBranch = new Map<string, ResolvedTarget>();
+  const baseOwners = new Map<string, ResolvedTarget>();
+  for (const target of unique) {
+    const key = JSON.stringify([repositoryKey(target.repo), target.branch]);
+    const first = firstByBranch.get(key);
+    if (first === undefined) {
+      firstByBranch.set(key, target);
+    } else {
+      conflicts.push(
+        `${describeTarget(first)} and ${describeTarget(target)} both use the branch "${target.branch}" in ${target.repo.fullName}`,
+      );
+    }
+    const baseKey = JSON.stringify([repositoryKey(target.repo), target.repo.baseBranch]);
+    if (!baseOwners.has(baseKey)) {
+      baseOwners.set(baseKey, target);
     }
   }
+
   const resets: string[] = [];
   const ownBases: string[] = [];
-  for (const { target, parsed } of parsedTargets) {
-    if (parsed.branch === target.branch) {
+  for (const target of unique) {
+    const { repo, branch } = target;
+    if (branch === repo.baseBranch) {
       if (!target.disabled) {
-        ownBases.push(`patterns.${target.index} "${target.name}" uses its target branch "${target.branch}"`);
+        ownBases.push(`${describeTarget(target)} uses its base branch "${branch}" in ${repo.fullName}`);
       }
       continue;
     }
-    const owner = baseOwners.get(JSON.stringify([repositoryKey(parsed), target.branch]));
+    const owner = baseOwners.get(JSON.stringify([repositoryKey(repo), branch]));
     if (owner !== undefined) {
       resets.push(
-        `patterns.${target.index} "${target.name}" uses the branch "${target.branch}", which patterns.${owner.index} "${owner.name}" synchronizes into`,
+        `${describeTarget(target)} uses the branch "${branch}", which ${describeTarget(owner)} synchronizes into`,
+      );
+    } else if (branch === repo.defaultBranch) {
+      resets.push(
+        `${describeTarget(target)} uses the branch "${branch}", the default branch of ${repo.fullName}, while its base branch is "${repo.baseBranch}"`,
       );
     }
   }
@@ -361,24 +351,26 @@ export const checkSyncBranches = (targets: SyncTarget[]): void => {
   if (resets.length > 0) {
     sections.push(
       [
-        'Sync branch conflict: these targets may reset the target branch of another target and drop its commits:',
+        'Sync branch conflict: these targets would reset a branch to their own base branch and drop its commits:',
         ...resets.map((c) => `  - ${c}`),
-        'Give branch.format a branch that no target in the repository uses after "@".',
+        'Give branch.format a branch that is neither the default branch nor the base branch of another target in the repository.',
       ].join('\n'),
     );
   }
   if (ownBases.length > 0) {
     sections.push(
       [
-        'Sync branch conflict: these targets would commit to their target branch without a pull request:',
+        'Sync branch conflict: these targets would commit to their base branch without a pull request:',
         ...ownBases.map((c) => `  - ${c}`),
-        'Give branch.format another branch name, or set pull_request.disabled to true to push to the target branch directly.',
+        'Give branch.format another branch name, or set pull_request.disabled to true to push to the base branch directly.',
       ].join('\n'),
     );
   }
   if (sections.length > 0) {
     throw new Error(sections.join('\n'));
   }
+
+  return unique.map((target) => ({ ...target, toBase: target.branch === target.repo.baseBranch }) as CheckedTarget);
 };
 
 export type SyncFile = {
@@ -395,11 +387,8 @@ export type SyncDeleteFile = {
 };
 
 export type SyncRepositoryParams = {
-  repo: GitHubRepository;
-  /** The repository as written in the configuration. */
-  name: string;
-  /** The index of the pattern in the configuration. */
-  index: number;
+  /** The target, from `checkTargets()`. */
+  target: CheckedTarget;
   config: EntryConfig;
   /** The pattern's templates, from `renderPatternTemplates()`. */
   templates: PatternTemplates;
@@ -516,9 +505,7 @@ const commitUnlessSynced = async ({
  * base.
  */
 export const syncRepository = async ({
-  repo,
-  name,
-  index,
+  target: { repo, name, index, toBase },
   config: cfg,
   templates,
   files,
@@ -530,29 +517,6 @@ export const syncRepository = async ({
 
   info('Repository', name);
   info('Branch', branch);
-
-  // A sync branch is reset to the base before the commit, which would drop the
-  // commits of the default branch when the base is another branch.
-  if (branch === repo.defaultBranch && branch !== repo.baseBranch) {
-    throw new ContextError(
-      `${id} - Sync branch error: `,
-      new Error(
-        `The branch "${branch}" is the default branch of the repository, which the sync branch would reset to the base branch "${repo.baseBranch}". Give branch.format another branch name.`,
-      ),
-    );
-  }
-
-  // A commit on the base branch lands without review, so it is pushed there
-  // only when no pull request is wanted, and never by moving the base back.
-  const toBase = branch === repo.baseBranch;
-  if (toBase && prTemplates !== null) {
-    throw new ContextError(
-      `${id} - Sync branch error: `,
-      new Error(
-        `The branch "${branch}" is the base branch of the repository, so the files would be committed to it without a pull request. Give branch.format another branch name, or set pull_request.disabled to true to push to the base branch directly.`,
-      ),
-    );
-  }
 
   // Find existing PR
   const existingPr =
@@ -830,15 +794,23 @@ export type FailureControl = {
    */
   run: (sync: () => Promise<void>) => Promise<boolean>;
   /**
+   * Reports a repository that failed before any write, such as one that cannot
+   * be read. Returns false when the run must stop; under `continue_on_failure`
+   * the repository is left out, not retried, and counted in the failure
+   * message of `retryFailures()`.
+   */
+  skip: (error: unknown) => boolean;
+  /**
    * Retries, once, every synchronization that failed under
    * `continue_on_failure`. Returns the failure message of the run when a
-   * retry failed too, or null.
+   * retry failed too or a repository was skipped, or null.
    */
   retryFailures: () => Promise<string | null>;
 };
 
 export const createFailureControl = ({ continueOnFailure, pause }: FailureControlParams): FailureControl => {
   const failures: (() => Promise<void>)[] = [];
+  const skipped: string[] = [];
 
   return {
     run: async (sync) => {
@@ -857,9 +829,24 @@ export const createFailureControl = ({ continueOnFailure, pause }: FailureContro
       return true;
     },
 
+    skip: (error) => {
+      if (!continueOnFailure) {
+        logFailure(error, core.setFailed);
+        return false;
+      }
+      skipped.push(logFailure(error, core.warning, ' (not synchronized)'));
+      return true;
+    },
+
     retryFailures: async () => {
+      const messages: string[] = [];
+      if (skipped.length > 0) {
+        messages.push(
+          `${skipped.length} repositor${skipped.length === 1 ? 'y' : 'ies'} could not be read and ${skipped.length === 1 ? 'was' : 'were'} not synchronized:\n${skipped.join('\n')}`,
+        );
+      }
       if (failures.length === 0) {
-        return null;
+        return messages.length > 0 ? messages.join('\n') : null;
       }
 
       core.info('	');
@@ -877,10 +864,12 @@ export const createFailureControl = ({ continueOnFailure, pause }: FailureContro
         }
       }
 
-      if (unrecovered.length === 0) {
-        return null;
+      if (unrecovered.length > 0) {
+        messages.push(
+          `${unrecovered.length} of ${failures.length} failed repositor${unrecovered.length === 1 ? 'y' : 'ies'} did not recover on retry:\n${unrecovered.join('\n')}`,
+        );
       }
-      return `${unrecovered.length} of ${failures.length} failed repositor${unrecovered.length === 1 ? 'y' : 'ies'} did not recover on retry:\n${unrecovered.join('\n')}`;
+      return messages.length > 0 ? messages.join('\n') : null;
     },
   };
 };

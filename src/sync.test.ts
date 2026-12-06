@@ -15,14 +15,14 @@ import {
 } from './github.js';
 import type { CommitSignature } from './signing.js';
 import {
-  checkSyncBranches,
+  checkTargets,
   createFailureControl,
   fitPullRequestBody,
   PULL_REQUEST_BODY_LIMIT,
   renderPatternTemplates,
   resolveEntryConfig,
   syncRepository,
-  uniqueRepositories,
+  type ResolvedTarget,
   type SyncRepositoryParams,
 } from './sync.js';
 
@@ -71,6 +71,7 @@ const binaryBlobSha = 'ad52722b9907e27276a71e5033d55b1dd8d60648';
 const createRepo = (overrides: Partial<GitHubRepository> = {}): GitHubRepository => ({
   owner: 'owner',
   name: 'repo',
+  fullName: 'owner/repo',
   baseBranch: 'main',
   defaultBranch: 'main',
   findExistingPullRequestByBranch: vi.fn(async () => null),
@@ -114,22 +115,28 @@ const configOf = (pattern: Omit<PatternConfig, 'files' | 'repositories'> = {}) =
 const params = (
   repo: GitHubRepository,
   pattern: Omit<PatternConfig, 'files' | 'repositories'> = {},
-): SyncRepositoryParams => ({
-  repo,
-  name: 'owner/repo',
-  index: 0,
-  config: configOf(pattern),
-  templates: renderPatternTemplates({ config: configOf(pattern), index: 0 }),
-  files: [
-    { from: 'a.txt', to: 'a.txt', mode: '100644', content: Buffer.from('a') },
-    { from: 'shared/b.txt', to: 'out/b.txt', mode: '100755', content: Buffer.from('b') },
-  ],
-  deleteFiles: [
-    { path: 'old.txt', type: 'file' },
-    { path: 'old-dir', type: 'directory' },
-  ],
-  sign: null,
-});
+): SyncRepositoryParams => {
+  const config = configOf(pattern);
+  const templates = renderPatternTemplates({ config, index: 0 });
+  const [target] = checkTargets({
+    targets: [{ index: 0, name: 'owner/repo', repo, branch: templates.branch, disabled: config.pull_request.disabled }],
+    warn: () => {},
+  });
+  return {
+    target: target!,
+    config,
+    templates,
+    files: [
+      { from: 'a.txt', to: 'a.txt', mode: '100644', content: Buffer.from('a') },
+      { from: 'shared/b.txt', to: 'out/b.txt', mode: '100755', content: Buffer.from('b') },
+    ],
+    deleteFiles: [
+      { path: 'old.txt', type: 'file' },
+      { path: 'old-dir', type: 'directory' },
+    ],
+    sign: null,
+  };
+};
 
 // The values logged through `info`, keyed by their label.
 const infoLog = (): Record<string, string> =>
@@ -559,7 +566,7 @@ const R = '/repos/owner/repo';
 
 test('with force: true, keeps the pull request head that has the synced content when the base commit has the empty tree', async () => {
   const api = await fakeApiRepository({
-    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}`]: [[200, { default_branch: 'main', full_name: 'owner/repo' }]],
     [`GET ${R}/pulls`]: [[200, [prJson(12)]]],
     [`GET ${R}/git/commits/head-sha`]: [commitJson('head-sha', 'head-tree', ['base-sha'])],
     [`GET ${R}/git/trees/head-tree`]: [treeJson(...syncedEntries)],
@@ -584,7 +591,7 @@ test('with force: true, keeps the pull request head that has the synced content 
 
 test('stops at a 404 for the listing of a commit whose tree is not the empty tree', async () => {
   const api = await fakeApiRepository({
-    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}`]: [[200, { default_branch: 'main', full_name: 'owner/repo' }]],
     [`GET ${R}/pulls`]: [[200, [prJson(12)]]],
     [`GET ${R}/git/commits/head-sha`]: [commitJson('head-sha', 'head-tree', ['base-sha'])],
     [`GET ${R}/git/trees/head-tree`]: [treeJson(...syncedEntries)],
@@ -603,7 +610,7 @@ test('stops at a 404 for the listing of a commit whose tree is not the empty tre
 
 test('stops at a 404 for the listing of a SHA that is no commit', async () => {
   const api = await fakeApiRepository({
-    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}`]: [[200, { default_branch: 'main', full_name: 'owner/repo' }]],
     [`GET ${R}/pulls`]: [[200, [prJson(12)]]],
     [`GET ${R}/git/commits/head-sha`]: [commitJson('head-sha', 'head-tree', ['base-sha'])],
     [`GET ${R}/git/trees/head-tree`]: [notFound],
@@ -621,7 +628,7 @@ test('stops at a 404 for the listing of a SHA that is no commit', async () => {
 test('without a pull request, commits onto a base branch whose commit has the empty tree', async () => {
   const branchRef = `${R}/git/refs/heads/${BRANCH}`;
   const api = await fakeApiRepository({
-    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}`]: [[200, { default_branch: 'main', full_name: 'owner/repo' }]],
     [`GET ${R}/pulls`]: [[200, []]],
     [`GET ${R}/git/ref/heads/main`]: [[200, { object: { sha: 'main-sha' } }]],
     [`GET ${R}/git/trees/main-sha`]: [notFound],
@@ -660,7 +667,7 @@ test('without a pull request, commits onto a base branch whose commit has the em
 test('writes a file that is not valid UTF-8 or has a NUL byte as a blob from base64, and a text file inline in the tree', async () => {
   const branchRef = `${R}/git/refs/heads/${BRANCH}`;
   const api = await fakeApiRepository({
-    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}`]: [[200, { default_branch: 'main', full_name: 'owner/repo' }]],
     [`GET ${R}/pulls`]: [[200, []]],
     [`GET ${R}/git/ref/heads/main`]: [[200, { object: { sha: 'main-sha' } }]],
     [`GET ${R}/git/trees/main-sha`]: [treeJson(keepEntry)],
@@ -851,46 +858,6 @@ test('with pull_request.disabled, deletes the pushed branch when it has no diff 
   expect(repo.closePullRequest).not.toHaveBeenCalled();
   expect(result).toBeNull();
 });
-
-test.each([
-  { name: 'the default branch', baseBranch: 'main', format: 'main' },
-  { name: 'the branch after @', baseBranch: 'dev', format: 'dev' },
-])('fails before any request when the branch is $name and a pull request is wanted', async ({ baseBranch, format }) => {
-  const repo = createRepo({ baseBranch });
-
-  const error = await syncRepository(params(repo, { branch: { format } })).catch((e: unknown) => e);
-
-  expect(error).toBeInstanceOf(ContextError);
-  expect((error as ContextError).message).toBe(
-    `patterns.0 owner/repo - Sync branch error: Error: The branch "${format}" is the base branch of the repository, so the files would be committed to it without a pull request. Give branch.format another branch name, or set pull_request.disabled to true to push to the base branch directly.`,
-  );
-  expect(repo.getBaseBranch).not.toHaveBeenCalled();
-  expect(repo.findExistingPullRequestByBranch).not.toHaveBeenCalled();
-  for (const [name, fn] of Object.entries(writesOf(repo))) {
-    expect(fn, name).not.toHaveBeenCalled();
-  }
-});
-
-test.each([{ disabled: false }, { disabled: true }])(
-  'with pull_request.disabled: $disabled, fails before any request when the branch is the default branch and the base is another branch',
-  async ({ disabled }) => {
-    const repo = createRepo({ baseBranch: 'dev', defaultBranch: 'main' });
-
-    const error = await syncRepository(params(repo, { branch: { format: 'main' }, pull_request: { disabled } })).catch(
-      (e: unknown) => e,
-    );
-
-    expect(error).toBeInstanceOf(ContextError);
-    expect((error as ContextError).message).toBe(
-      'patterns.0 owner/repo - Sync branch error: Error: The branch "main" is the default branch of the repository, which the sync branch would reset to the base branch "dev". Give branch.format another branch name.',
-    );
-    expect(repo.getBaseBranch).not.toHaveBeenCalled();
-    expect(repo.findExistingPullRequestByBranch).not.toHaveBeenCalled();
-    for (const [name, fn] of Object.entries(writesOf(repo))) {
-      expect(fn, name).not.toHaveBeenCalled();
-    }
-  },
-);
 
 // A sync branch pushed by an earlier run: one commit on the base, whose tree writes the synced files.
 const pushedRepo = (parents: string[]) =>
@@ -1182,12 +1149,39 @@ test('renders no pull request template with pull_request.disabled, so a broken o
   });
 });
 
+// A target of `checkTargets()` whose repository GitHub answers as `fullName`.
+const target = ({
+  index,
+  name,
+  branch,
+  fullName = name.split('@')[0]!,
+  baseBranch = name.split('@')[1] ?? 'main',
+  defaultBranch = 'main',
+  disabled = false,
+}: {
+  index: number;
+  name: string;
+  branch: string;
+  fullName?: string;
+  baseBranch?: string;
+  defaultBranch?: string;
+  disabled?: boolean;
+}): ResolvedTarget => ({
+  index,
+  name,
+  branch,
+  disabled,
+  repo: createRepo({ fullName, baseBranch, defaultBranch }),
+});
+const check = (targets: ResolvedTarget[], warn: (message: string) => void = () => {}) =>
+  checkTargets({ targets, warn });
+
 test.each([
   {
-    name: 'the same repository with and without a target branch in one pattern',
+    name: 'a repository listed with and without a target branch in one pattern',
     targets: [
-      { index: 0, name: 'acme/target', branch: 'files-sync/source-repo-0', disabled: false },
-      { index: 0, name: 'acme/target@dev', branch: 'files-sync/source-repo-0', disabled: false },
+      target({ index: 0, name: 'acme/target', branch: 'files-sync/source-repo-0' }),
+      target({ index: 0, name: 'acme/target@dev', branch: 'files-sync/source-repo-0' }),
     ],
     conflict:
       'patterns.0 "acme/target" and patterns.0 "acme/target@dev" both use the branch "files-sync/source-repo-0" in acme/target',
@@ -1195,23 +1189,23 @@ test.each([
   {
     name: 'two patterns whose branch format renders the same name',
     targets: [
-      { index: 0, name: 'acme/target', branch: 'files-sync/shared', disabled: false },
-      { index: 1, name: 'acme/target', branch: 'files-sync/shared', disabled: false },
+      target({ index: 0, name: 'acme/target', branch: 'files-sync/shared' }),
+      target({ index: 1, name: 'acme/target', branch: 'files-sync/shared' }),
     ],
     conflict:
       'patterns.0 "acme/target" and patterns.1 "acme/target" both use the branch "files-sync/shared" in acme/target',
   },
   {
-    name: 'the same repository written in another case',
+    name: 'the same repository under its old name, in another case',
     targets: [
-      { index: 0, name: 'acme/target@main', branch: 'files-sync/shared', disabled: false },
-      { index: 3, name: 'ACME/Target@dev', branch: 'files-sync/shared', disabled: false },
+      target({ index: 0, name: 'acme/target@main', branch: 'files-sync/shared' }),
+      target({ index: 3, name: 'ACME/Old@dev', branch: 'files-sync/shared', fullName: 'acme/target' }),
     ],
     conflict:
-      'patterns.0 "acme/target@main" and patterns.3 "ACME/Target@dev" both use the branch "files-sync/shared" in ACME/Target',
+      'patterns.0 "acme/target@main" and patterns.3 "ACME/Old@dev" both use the branch "files-sync/shared" in acme/target',
   },
 ])('rejects $name', ({ targets, conflict }) => {
-  expect(() => checkSyncBranches(targets)).toThrow(
+  expect(() => check(targets)).toThrow(
     [
       "Sync branch conflict: these targets would share one branch and one pull request, and overwrite each other's commits:",
       `  - ${conflict}`,
@@ -1222,69 +1216,101 @@ test.each([
 
 test('lists every target that shares a branch with an earlier one', () => {
   expect(() =>
-    checkSyncBranches([
-      { index: 0, name: 'acme/a', branch: 'shared', disabled: false },
-      { index: 1, name: 'acme/a', branch: 'shared', disabled: false },
-      { index: 2, name: 'acme/a@dev', branch: 'shared', disabled: false },
+    check([
+      target({ index: 0, name: 'acme/a', branch: 'shared' }),
+      target({ index: 1, name: 'acme/a', branch: 'shared' }),
+      target({ index: 2, name: 'acme/a@dev', branch: 'shared' }),
     ]),
   ).toThrow(
     /\n {2}- patterns\.0 "acme\/a" and patterns\.1 "acme\/a" .*\n {2}- patterns\.0 "acme\/a" and patterns\.2 "acme\/a@dev" /,
   );
 });
 
-test('drops, with a warning, a repository that repeats an earlier one of the pattern in any case', () => {
+test('drops, with a warning, a target that is the same repository and base branch as an earlier one of the pattern', () => {
   const warn = vi.fn();
+  const branch = 'files-sync/source-repo-2';
 
-  const repositories = uniqueRepositories({
-    index: 2,
-    repositories: ['acme/a', 'acme/b@dev', 'ACME/A', 'acme/a@dev', 'Acme/B@dev', 'acme/b@Dev'],
+  const targets = check(
+    [
+      target({ index: 2, name: 'acme/a', branch }),
+      target({ index: 2, name: 'ACME/A', branch, fullName: 'acme/a' }),
+      // The default branch written after @.
+      target({ index: 2, name: 'acme/a@main', branch }),
+      // A renamed repository, which GitHub answers under its current name.
+      target({ index: 2, name: 'acme/old', branch, fullName: 'acme/a' }),
+      target({ index: 3, name: 'acme/b', branch: 'files-sync/source-repo-3' }),
+    ],
     warn,
-  });
+  );
 
-  expect(repositories).toEqual(['acme/a', 'acme/b@dev', 'acme/a@dev', 'acme/b@Dev']);
+  expect(targets.map((t) => t.name)).toEqual(['acme/a', 'acme/b']);
   expect(warn.mock.calls).toEqual([
-    ['patterns.2 - "ACME/A" repeats "acme/a" in the repositories, so it is synchronized once.'],
-    ['patterns.2 - "Acme/B@dev" repeats "acme/b@dev" in the repositories, so it is synchronized once.'],
+    ['patterns.2 - "ACME/A" is the same target as "acme/a" (acme/a, base branch "main"), so it is synchronized once.'],
+    [
+      'patterns.2 - "acme/a@main" is the same target as "acme/a" (acme/a, base branch "main"), so it is synchronized once.',
+    ],
+    [
+      'patterns.2 - "acme/old" is the same target as "acme/a" (acme/a, base branch "main"), so it is synchronized once.',
+    ],
   ]);
 });
 
 test('accepts targets that use different branches or different repositories', () => {
-  expect(() =>
-    checkSyncBranches([
-      { index: 0, name: 'acme/target', branch: 'files-sync/source-repo-0', disabled: false },
-      { index: 1, name: 'acme/target@dev', branch: 'files-sync/source-repo-1', disabled: false },
-      { index: 2, name: 'acme/other', branch: 'files-sync/source-repo-1', disabled: false },
-      { index: 2, name: 'other/target', branch: 'files-sync/source-repo-1', disabled: false },
-    ]),
-  ).not.toThrow();
+  const targets = check([
+    target({ index: 0, name: 'acme/target', branch: 'files-sync/source-repo-0' }),
+    target({ index: 1, name: 'acme/target@dev', branch: 'files-sync/source-repo-1' }),
+    target({ index: 2, name: 'acme/other', branch: 'files-sync/source-repo-1' }),
+    target({ index: 2, name: 'other/target', branch: 'files-sync/source-repo-1' }),
+  ]);
+
+  expect(targets.map((t) => [t.name, t.toBase])).toEqual([
+    ['acme/target', false],
+    ['acme/target@dev', false],
+    ['acme/other', false],
+    ['other/target', false],
+  ]);
 });
 
-test('rejects a target whose branch is the target branch of another target in the same repository', () => {
+test('rejects a target whose branch is the base branch of another target, or the default branch, in the same repository', () => {
   expect(() =>
-    checkSyncBranches([
-      { index: 0, name: 'acme/target@release', branch: 'files-sync/source-repo-0', disabled: false },
-      { index: 1, name: 'ACME/target', branch: 'release', disabled: false },
-      { index: 2, name: 'acme/other', branch: 'release', disabled: false },
+    check([
+      target({ index: 0, name: 'acme/target@release', branch: 'files-sync/source-repo-0' }),
+      target({ index: 1, name: 'ACME/target', branch: 'release', fullName: 'acme/target' }),
+      target({ index: 2, name: 'acme/other', branch: 'release' }),
+      target({ index: 3, name: 'acme/third@dev', branch: 'main', disabled: true }),
     ]),
   ).toThrow(
-    /^Sync branch conflict: these targets may reset the target branch of another target and drop its commits:\n {2}- patterns\.1 "ACME\/target" uses the branch "release", which patterns\.0 "acme\/target@release" synchronizes into\nGive branch\.format a branch that no target in the repository uses after "@"\.$/,
+    [
+      'Sync branch conflict: these targets would reset a branch to their own base branch and drop its commits:',
+      '  - patterns.1 "ACME/target" uses the branch "release", which patterns.0 "acme/target@release" synchronizes into',
+      '  - patterns.3 "acme/third@dev" uses the branch "main", the default branch of acme/third, while its base branch is "dev"',
+      'Give branch.format a branch that is neither the default branch nor the base branch of another target in the repository.',
+    ].join('\n'),
   );
 });
 
-test('accepts a target whose branch is its own target branch with pull_request.disabled', () => {
-  expect(() =>
-    checkSyncBranches([{ index: 0, name: 'acme/target@release', branch: 'release', disabled: true }]),
-  ).not.toThrow();
+test('accepts a target whose branch is its own base branch with pull_request.disabled, which is committed onto', () => {
+  const targets = check([
+    target({ index: 0, name: 'acme/target@release', branch: 'release', disabled: true }),
+    target({ index: 1, name: 'acme/other', branch: 'main', disabled: true }),
+  ]);
+
+  expect(targets.map((t) => t.toBase)).toEqual([true, true]);
 });
 
-test('rejects a target whose branch is its own target branch after @ without pull_request.disabled', () => {
+test('rejects a target whose branch is its own base branch, after @ or the default branch, without pull_request.disabled', () => {
   expect(() =>
-    checkSyncBranches([
-      { index: 0, name: 'acme/target@release', branch: 'release', disabled: false },
-      { index: 1, name: 'acme/target', branch: 'main', disabled: false },
+    check([
+      target({ index: 0, name: 'acme/target@release', branch: 'release' }),
+      target({ index: 1, name: 'acme/other', branch: 'main' }),
     ]),
   ).toThrow(
-    /^Sync branch conflict: these targets would commit to their target branch without a pull request:\n {2}- patterns\.0 "acme\/target@release" uses its target branch "release"\nGive branch\.format another branch name, or set pull_request\.disabled to true to push to the target branch directly\.$/,
+    [
+      'Sync branch conflict: these targets would commit to their base branch without a pull request:',
+      '  - patterns.0 "acme/target@release" uses its base branch "release" in acme/target',
+      '  - patterns.1 "acme/other" uses its base branch "main" in acme/other',
+      'Give branch.format another branch name, or set pull_request.disabled to true to push to the base branch directly.',
+    ].join('\n'),
   );
 });
 
@@ -1381,12 +1407,39 @@ test('retries nothing when no repository failed', async () => {
   expect(core.info).not.toHaveBeenCalledWith(expect.stringMatching(/^Retrying/));
 });
 
+test('with continue_on_failure: false, a skipped repository stops the run', () => {
+  const control = createFailureControl({ continueOnFailure: false, pause: async () => {} });
+
+  expect(control.skip(new Error('unreadable'))).toBe(false);
+  expect(core.setFailed).toHaveBeenCalledWith('Error: unreadable');
+});
+
+test('with continue_on_failure: true, a skipped repository is not retried and fails the run at the end', async () => {
+  const pause = vi.fn(async () => {});
+  const control = createFailureControl({ continueOnFailure: true, pause });
+
+  expect(control.skip(new Error('unreadable'))).toBe(true);
+  expect(await runAll(control, [failing('bad failed')])).toBe(true);
+
+  expect(core.warning).toHaveBeenCalledWith('Error: unreadable (not synchronized)');
+  expect(pause).toHaveBeenCalledOnce();
+  expect(core.setFailed).not.toHaveBeenCalled();
+  expect(await control.retryFailures()).toBe(
+    [
+      '1 repository could not be read and was not synchronized:',
+      'Error: unreadable',
+      '1 of 1 failed repository did not recover on retry:',
+      'Error: bad failed',
+    ].join('\n'),
+  );
+});
+
 test('lists a file deleted by delete_files in the pull request body and the synced files when GitHub pairs it with an added file as a rename', async () => {
   const branchRef = `${R}/git/refs/heads/${BRANCH}`;
   const readme: GitTreeEntry = { path: 'readme.md', mode: '100644', type: 'blob', sha: 'same-blob' };
   const moved: GitTreeEntry = { ...readme, path: 'moved.md' };
   const api = await fakeApiRepository({
-    [`GET ${R}`]: [[200, { default_branch: 'main' }]],
+    [`GET ${R}`]: [[200, { default_branch: 'main', full_name: 'owner/repo' }]],
     [`GET ${R}/pulls`]: [[200, []]],
     [`GET ${R}/git/ref/heads/main`]: [[200, { object: { sha: 'main-sha' } }]],
     [`GET ${R}/git/trees/main-sha`]: [treeJson(readme)],

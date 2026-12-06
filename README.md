@@ -152,6 +152,15 @@ When the inputs are omitted, nothing changes: commits are created unsigned, as b
 
 A sync run often covers many repositories, and one of them can fail for a reason that has nothing to do with the others: a branch ruleset rejects the merge, a token misses a permission, or GitHub returns a transient error.
 
+Before a repository counts as failed, each GitHub API request gets a few more chances:
+
+- A dropped connection, even one that drops while the response is read, or a 5xx response is retried up to 3 times, after 1, 4 and 9 seconds. A 4xx response, such as 400, 401, 403, 404, 409 or 422, fails at once unless it is a rate limit, and so does a certificate or TLS handshake failure.
+- When the primary rate limit is used up, the action logs a warning with the time the limit resets, waits until then, and continues. To cap the wait, set `timeout-minutes` on the job.
+- When a secondary rate limit is hit, the action logs a warning and waits for the time GitHub gives in `retry-after` (60 seconds when it gives none or gives 0) before retrying.
+- A request that hits a rate limit for the 4th time, or that would have to wait longer than the 6 hours a job can run on a GitHub-hosted runner, fails.
+
+Requests are not spaced out in advance: a rate limit is waited out only once it is hit.
+
 By default, the action stops at the first repository that fails, and the repositories after it are not synchronized.
 
 To keep going instead, set `continue_on_failure` to `true`. The action then logs a failure as a warning, waits 10 seconds, and moves on to the next repository. Once every repository has been processed, the failed ones are tried a second time. The run only fails if a repository still fails on that second attempt, and the error message then lists every repository that did not recover. The `pull_request_urls` and `synced_files` outputs are set even when the run fails, so the repositories that did sync remain visible to the rest of the workflow.

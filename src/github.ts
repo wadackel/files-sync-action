@@ -1,9 +1,9 @@
 import * as core from '@actions/core';
-import { getOctokit } from '@actions/github';
 import * as openpgp from 'openpgp';
 import { isHttpError } from './errors.js';
 import type { Inputs } from './inputs.js';
 import type { MergeMode, MergeStrategy } from './config.ts';
+import { createOctokit } from './octokit.js';
 
 const removeAtMark = (input: string) => input.replace(/^@/, '');
 
@@ -182,7 +182,7 @@ export type GitHubRepository = {
 };
 
 type CreateGitHubRepositoryParams = {
-  octokit: ReturnType<typeof getOctokit>;
+  octokit: ReturnType<typeof createOctokit>;
   name: string;
 };
 
@@ -660,9 +660,7 @@ export type GitHub = {
 };
 
 export const createGitHub = (inputs: Inputs): GitHub => {
-  const octokit = getOctokit(inputs.github_token, {
-    baseUrl: inputs.github_api_url,
-  });
+  const octokit = createOctokit({ token: inputs.github_token, baseUrl: inputs.github_api_url });
 
   return {
     initializeRepository: (name) => createGitHubRepository({ octokit, name }),

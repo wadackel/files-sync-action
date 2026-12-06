@@ -1,6 +1,6 @@
 // The shape of an Octokit `RequestError`. `@octokit/request-error` is not a
 // direct dependency, so the error is recognized by its fields.
-type HttpError = Error & {
+export type HttpError = Error & {
   status: number;
   request: { method: string; url: string };
   response?: unknown;
@@ -14,7 +14,7 @@ export const isHttpError = (e: unknown): e is HttpError =>
   typeof (e as Partial<HttpError>).request?.url === 'string';
 
 // Decoded, so that a ref reads `heads/main` rather than `heads%2Fmain`.
-const requestPath = (url: string): string => {
+export const requestPath = (url: string): string => {
   const pathname = URL.canParse(url) ? new URL(url).pathname : url.replace(/[?#].*$/, '');
   try {
     return decodeURIComponent(pathname);
@@ -67,7 +67,7 @@ export const rethrow =
     throw new ContextError(context, e);
   };
 
-const chainOf = (e: unknown): unknown[] => {
+export const chainOf = (e: unknown): unknown[] => {
   const chain: unknown[] = [e];
   let current = e;
   while (current instanceof Error && current.cause !== undefined && !chain.includes(current.cause)) {

@@ -1190,10 +1190,11 @@ test('cuts a pull request body over the limit at a line break, keeping the foote
   expect(body).toContain('| 3000 files |');
   const [kept = '', note = ''] = body.split('\n\n> [!NOTE]\n');
   expect(full.startsWith(`${kept}\n`)).toBe(true);
-  const omitted = full.slice(0, -PR_FOOTER.length).split('\n').length - kept.split('\n').length;
+  // Lines as the description shows them: the trailing line break before the footer ends a line, it does not start one.
+  const omitted = full.slice(0, -PR_FOOTER.length).replace(/\n$/, '').split('\n').length - kept.split('\n').length;
   expect(note).toMatch(
     new RegExp(
-      `^> ${omitted} more lines of this description are not shown, .* The "Files changed" tab of this pull request lists every change`,
+      `^> ${omitted} more lines of this description are not shown, .* The "Files changed" tab of this pull request shows the changes`,
     ),
   );
   expect(core.warning).toHaveBeenCalledExactlyOnceWith(

@@ -103,13 +103,13 @@ export const fitPullRequestBody = (body: string): { body: string; omittedLines: 
   }
   const text = body.slice(0, -PR_FOOTER.length);
   const note = (lines: number) =>
-    `\n\n> [!NOTE]\n> ${lines} more lines of this description are not shown, to stay within the size GitHub allows. The "Files changed" tab of this pull request lists every change, and the \`synced_files\` output of the workflow run lists every synced path.\n`;
+    `\n\n> [!NOTE]\n> ${lines} more lines of this description are not shown, to stay within the size GitHub allows. The "Files changed" tab of this pull request shows the changes, and the \`synced_files\` output of the workflow run lists every synced path.\n`;
   // The note is measured with the largest count it can show, the line count of the whole text.
   const budget = PULL_REQUEST_BODY_LIMIT - PR_FOOTER.length - note(text.split('\n').length).length;
   const lineBreak = text.lastIndexOf('\n', budget);
   // A single line longer than the budget is cut inside it, never between the halves of a surrogate pair.
   const end = lineBreak >= 0 ? lineBreak : budget - (/[\uD800-\uDBFF]/.test(text[budget - 1] ?? '') ? 1 : 0);
-  const omittedLines = text.slice(end).replace(/^\n/, '').split('\n').length;
+  const omittedLines = text.slice(end).replace(/^\n/, '').replace(/\n$/, '').split('\n').length;
   return { body: `${text.slice(0, end)}${note(omittedLines)}${PR_FOOTER}`, omittedLines };
 };
 

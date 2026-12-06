@@ -1,6 +1,6 @@
 import * as core from '@actions/core';
 import ejs from 'ejs';
-import type { PatternConfig, SettingsConfig } from './config.js';
+import { parseRepositoryName, REPOSITORY_NAME_FORMAT, type PatternConfig, type SettingsConfig } from './config.js';
 import {
   GH_REPOSITORY,
   GH_RUN_ID,
@@ -60,6 +60,60 @@ const renderIn =
     }
   };
 
+/**
+ * The branch a pattern synchronizes through. Its template data has nothing
+ * about the target, so every repository of the pattern gets the same name.
+ */
+export const renderBranchName = ({ config, index }: { config: EntryConfig; index: number }): string =>
+  renderIn(`patterns.${index} - Render branch name error: `)(config.branch.format, {
+    prefix: config.branch.prefix,
+    repository: convertValidBranchName(GH_REPOSITORY),
+    index,
+  });
+
+export type SyncTarget = {
+  /** The index of the pattern in the configuration. */
+  index: number;
+  /** The repository as written in the configuration. */
+  name: string;
+  branch: string;
+};
+
+/**
+ * Throws when two targets would synchronize through the same branch of one
+ * repository: they would share one pull request, and each would overwrite the
+ * other's commits. GitHub matches owner and repository names in any case.
+ */
+export const checkSyncBranches = (targets: SyncTarget[]): void => {
+  const firstByKey = new Map<string, SyncTarget>();
+  const conflicts: string[] = [];
+  for (const target of targets) {
+    const parsed = parseRepositoryName(target.name);
+    if (parsed === undefined) {
+      throw new Error(`Repository name must be in the ${REPOSITORY_NAME_FORMAT} format, not "${target.name}"`);
+    }
+    const repository = `${parsed.owner}/${parsed.repo}`;
+    const key = JSON.stringify([repository.toLowerCase(), target.branch]);
+    const first = firstByKey.get(key);
+    if (first === undefined) {
+      firstByKey.set(key, target);
+      continue;
+    }
+    conflicts.push(
+      `patterns.${first.index} "${first.name}" and patterns.${target.index} "${target.name}" both use the branch "${target.branch}" in ${repository}`,
+    );
+  }
+  if (conflicts.length > 0) {
+    throw new Error(
+      [
+        "Sync branch conflict: these targets would share one branch and one pull request, and overwrite each other's commits:",
+        ...conflicts.map((c) => `  - ${c}`),
+        'Give each pattern a branch of its own (keep <%- index %> in branch.format), and list a repository at most once per pattern: to sync to another target branch, put "owner/repo@branch" in a pattern of its own.',
+      ].join('\n'),
+    );
+  }
+};
+
 export type SyncFile = {
   from: string;
   to: string;
@@ -79,6 +133,8 @@ export type SyncRepositoryParams = {
   /** The index of the pattern in the configuration. */
   index: number;
   config: EntryConfig;
+  /** The pattern's branch, from `renderBranchName()`. */
+  branch: string;
   files: SyncFile[];
   deleteFiles: SyncDeleteFile[];
   sign: CommitSignature | null;
@@ -187,17 +243,12 @@ export const syncRepository = async ({
   name,
   index,
   config: cfg,
+  branch,
   files,
   deleteFiles,
   sign,
 }: SyncRepositoryParams): Promise<SyncRepositoryResult | null> => {
   const id = `patterns.${index} ${name}`;
-
-  const branch = renderIn(`${id} - Render branch name error: `)(cfg.branch.format, {
-    prefix: cfg.branch.prefix,
-    repository: convertValidBranchName(GH_REPOSITORY),
-    index,
-  });
 
   info('Repository', name);
   info('Branch', branch);

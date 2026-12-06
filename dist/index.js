@@ -52460,10 +52460,21 @@ const run = async () => {
     const settings = config.settings;
     const prUrls = new Set();
     const syncedFiles = new Set();
+    let patterns;
+    try {
+        patterns = config.patterns.map((entry, index) => {
+            const cfg = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .resolveEntryConfig */ .pT)(settings, entry);
+            return { entry, cfg, branch: (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .renderBranchName */ .mL)({ config: cfg, index }) };
+        });
+        (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .checkSyncBranches */ .YN)(patterns.flatMap(({ entry, branch }, index) => entry.repositories.map((name) => ({ index, name, branch }))));
+    }
+    catch (e) {
+        (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
+        return 1;
+    }
     const control = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .createFailureControl */ .o0)({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
-    for (const [i, entry] of config.patterns.entries()) {
+    for (const [i, { entry, cfg, branch }] of patterns.entries()) {
         _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .info */ .pq('	');
-        const cfg = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .resolveEntryConfig */ .pT)(settings, entry);
         _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`patterns.${i} - merged config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .json */ .Pq)(cfg)}`);
         let files;
         try {
@@ -52508,7 +52519,16 @@ const run = async () => {
                 const repo = await github
                     .initializeRepository(name)
                     .catch((0,_errors_js__WEBPACK_IMPORTED_MODULE_3__/* .rethrow */ .AL)(`patterns.${i} ${name} - Repository initializing error: `));
-                const result = await (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .syncRepository */ .sY)({ repo, name, index: i, config: cfg, files, deleteFiles, sign });
+                const result = await (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .syncRepository */ .sY)({
+                    repo,
+                    name,
+                    index: i,
+                    config: cfg,
+                    branch,
+                    files,
+                    deleteFiles,
+                    sign,
+                });
                 if (result !== null) {
                     prUrls.add(result.pullRequestUrl);
                     for (const filename of result.syncedFiles) {
@@ -81398,7 +81418,9 @@ const buildCommitSignature = async (sign, tree, parent, message) => {
 
 // EXPORTS
 __nccwpck_require__.d(__webpack_exports__, {
+  YN: () => (/* binding */ checkSyncBranches),
   o0: () => (/* binding */ createFailureControl),
+  mL: () => (/* binding */ renderBranchName),
   pT: () => (/* binding */ resolveEntryConfig),
   sY: () => (/* binding */ syncRepository)
 });
@@ -81407,6 +81429,8 @@ __nccwpck_require__.d(__webpack_exports__, {
 var core = __nccwpck_require__(6352);
 // EXTERNAL MODULE: ./node_modules/.pnpm/ejs@6.0.1/node_modules/ejs/lib/esm/ejs.js + 2 modules
 var ejs = __nccwpck_require__(3832);
+// EXTERNAL MODULE: ./src/config.ts + 70 modules
+var config = __nccwpck_require__(1968);
 // EXTERNAL MODULE: ./src/constants.ts
 var constants = __nccwpck_require__(1787);
 // EXTERNAL MODULE: ./src/errors.ts
@@ -83282,6 +83306,7 @@ const splitCommitMessage = (message) => {
 
 
 
+
 /**
  * The configuration of a pattern: the defaults, overridden by `settings`,
  * overridden by the pattern itself.
@@ -83301,6 +83326,45 @@ const renderIn = (context) => (template, data) => {
     }
     catch (e) {
         throw new errors/* ContextError */.af(context, e);
+    }
+};
+/**
+ * The branch a pattern synchronizes through. Its template data has nothing
+ * about the target, so every repository of the pattern gets the same name.
+ */
+const renderBranchName = ({ config, index }) => renderIn(`patterns.${index} - Render branch name error: `)(config.branch.format, {
+    prefix: config.branch.prefix,
+    repository: convertValidBranchName(constants/* GH_REPOSITORY */.p$),
+    index,
+});
+/**
+ * Throws when two targets would synchronize through the same branch of one
+ * repository: they would share one pull request, and each would overwrite the
+ * other's commits. GitHub matches owner and repository names in any case.
+ */
+const checkSyncBranches = (targets) => {
+    const firstByKey = new Map();
+    const conflicts = [];
+    for (const target of targets) {
+        const parsed = (0,config/* parseRepositoryName */.$M)(target.name);
+        if (parsed === undefined) {
+            throw new Error(`Repository name must be in the ${config/* REPOSITORY_NAME_FORMAT */.hK} format, not "${target.name}"`);
+        }
+        const repository = `${parsed.owner}/${parsed.repo}`;
+        const key = JSON.stringify([repository.toLowerCase(), target.branch]);
+        const first = firstByKey.get(key);
+        if (first === undefined) {
+            firstByKey.set(key, target);
+            continue;
+        }
+        conflicts.push(`patterns.${first.index} "${first.name}" and patterns.${target.index} "${target.name}" both use the branch "${target.branch}" in ${repository}`);
+    }
+    if (conflicts.length > 0) {
+        throw new Error([
+            "Sync branch conflict: these targets would share one branch and one pull request, and overwrite each other's commits:",
+            ...conflicts.map((c) => `  - ${c}`),
+            'Give each pattern a branch of its own (keep <%- index %> in branch.format), and list a repository at most once per pattern: to sync to another target branch, put "owner/repo@branch" in a pattern of its own.',
+        ].join('\n'));
     }
 };
 /**
@@ -83350,13 +83414,8 @@ const commitUnlessSynced = async ({ repo, head, parent, files, deleteFiles, ...p
  * null. Without a pull request, when the base branch already has the synced
  * content, returns null without writing anything.
  */
-const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFiles, sign, }) => {
+const syncRepository = async ({ repo, name, index, config: cfg, branch, files, deleteFiles, sign, }) => {
     const id = `patterns.${index} ${name}`;
-    const branch = renderIn(`${id} - Render branch name error: `)(cfg.branch.format, {
-        prefix: cfg.branch.prefix,
-        repository: convertValidBranchName(constants/* GH_REPOSITORY */.p$),
-        index,
-    });
     (0,log/* info */.pq)('Repository', name);
     (0,log/* info */.pq)('Branch', branch);
     // Find existing PR

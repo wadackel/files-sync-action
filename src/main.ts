@@ -55,9 +55,15 @@ const run = async (): Promise<number> => {
   const prUrls = new Set<string>();
   const syncedFiles = new Set<string>();
 
-  let patterns: { entry: PatternConfig; cfg: EntryConfig; templates: PatternTemplates; repositories: string[] }[];
+  let patterns: {
+    entry: PatternConfig;
+    cfg: EntryConfig;
+    templates: PatternTemplates;
+    repositories: string[];
+    files: SyncFile[];
+  }[];
   try {
-    patterns = config.patterns.map((entry, index) => {
+    const rendered = config.patterns.map((entry, index) => {
       const cfg = resolveEntryConfig(settings, entry);
       return {
         entry,
@@ -71,10 +77,26 @@ const run = async (): Promise<number> => {
       };
     });
     checkSyncBranches(
-      patterns.flatMap(({ repositories, templates: { branch } }, index) =>
+      rendered.flatMap(({ repositories, templates: { branch } }, index) =>
         repositories.map((name) => ({ index, name, branch })),
       ),
     );
+
+    // Resolved here rather than in the loop below: a missing file, an invalid
+    // `to` or a broken file template in a later pattern would otherwise end the
+    // run after earlier patterns had written, and a retry fails the same way.
+    // One pattern at a time, so the reported entry is the first in config order.
+    patterns = [];
+    for (const [index, pattern] of rendered.entries()) {
+      const files = await resolveFiles({
+        cwd,
+        index,
+        files: pattern.entry.files,
+        template: pattern.entry.template,
+        warn: (message) => core.warning(message),
+      });
+      patterns.push({ ...pattern, files });
+    }
   } catch (e) {
     logFailure(e, core.setFailed);
     return 1;
@@ -82,24 +104,10 @@ const run = async (): Promise<number> => {
 
   const control = createFailureControl({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
 
-  for (const [i, { entry, cfg, templates, repositories }] of patterns.entries()) {
+  for (const [i, { entry, cfg, templates, repositories, files }] of patterns.entries()) {
     core.info('	');
 
     core.debug(`patterns.${i} - merged config: ${json(cfg)}`);
-
-    let files: SyncFile[];
-    try {
-      files = await resolveFiles({
-        cwd,
-        index: i,
-        files: entry.files,
-        template: entry.template,
-        warn: (message) => core.warning(message),
-      });
-    } catch (e) {
-      logFailure(e, core.setFailed);
-      return 1;
-    }
 
     core.debug(`patterns.${i} - files:`);
     for (const file of files) {

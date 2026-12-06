@@ -67,8 +67,11 @@ const renderIn =
   };
 
 export type PullRequestBodyData = {
-  /** The files the pull request adds or modifies. */
-  changes: { from: string | undefined; to: string }[];
+  /**
+   * The files the pull request adds or modifies. `from` is `to` for a file the
+   * configuration no longer lists, kept on the head by `force: false`.
+   */
+  changes: { from: string; to: string }[];
   /** The paths the pull request deletes. */
   deleted: { path: string }[];
 };
@@ -553,13 +556,16 @@ export const syncRepository = async ({
   }
 
   // Create Pull Request
+  const sources = new Map(files.map((f) => [f.to, f.from]));
   let body: string;
   try {
     body = templates.renderPullRequestBody({
       changes: diff
         .filter((d) => d.status !== 'removed')
         .map((d) => ({
-          from: files.find((f) => f.to === d.filename)?.from,
+          // A path from an earlier run, kept on the head by `force: false`, has
+          // no source in this run's files; its own path stands in for one.
+          from: sources.get(d.filename) ?? d.filename,
           to: d.filename,
         })),
       deleted: diff

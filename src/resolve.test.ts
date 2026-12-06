@@ -148,6 +148,46 @@ test.each([
   );
 });
 
+test('of entries sharing a destination, the later one wins with a warning naming the destination', async () => {
+  await write({ 'a.txt': 'A', 'b.txt': 'B', 'c.txt': 'C' });
+  const warn = vi.fn();
+  const files = await resolve([{ from: 'a.txt', to: 't.txt' }, 'c.txt', { from: 'b.txt', to: './t.txt' }], warn);
+  expect(files.map(({ from, to, content }) => [from, to, content.toString()])).toEqual([
+    ['c.txt', 'c.txt', 'C'],
+    ['b.txt', 't.txt', 'B'],
+  ]);
+  expect(warn.mock.calls).toEqual([
+    [
+      'patterns.0.files.2 - "t.txt" is also the destination of patterns.0.files.0. The later entry wins: "b.txt" is synced to it, not "a.txt".',
+    ],
+  ]);
+});
+
+test('a directory expanded over another entry, or under one, shares its destinations the same way', async () => {
+  await write({ 'dir/x.txt': 'DX', 'dir/y.txt': 'DY', 'x.txt': 'SX', 'y.txt': 'SY' });
+  const warn = vi.fn();
+  const files = await resolve(
+    [
+      { from: 'x.txt', to: 'sub/x.txt' },
+      { from: 'dir', to: 'sub' },
+      { from: 'y.txt', to: 'sub/y.txt' },
+    ],
+    warn,
+  );
+  expect(files.map(({ to, content }) => [to, content.toString()])).toEqual([
+    ['sub/x.txt', 'DX'],
+    ['sub/y.txt', 'SY'],
+  ]);
+  expect(warn.mock.calls).toEqual([
+    [
+      'patterns.0.files.1 - "sub/x.txt" is also the destination of patterns.0.files.0. The later entry wins: "dir/x.txt" is synced to it, not "x.txt".',
+    ],
+    [
+      'patterns.0.files.2 - "sub/y.txt" is also the destination of patterns.0.files.1. The later entry wins: "y.txt" is synced to it, not "dir/y.txt".',
+    ],
+  ]);
+});
+
 test('the first failing entry in config order is reported', async () => {
   await write({ 'a.txt': 'a' });
   expect(await failure(['a.txt', 'missing-1.txt', 'missing-2.txt'])).toMatch(

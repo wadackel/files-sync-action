@@ -163,6 +163,9 @@ const resolveEntry = async (
 /**
  * Reads the files of one pattern: expands directories, applies `exclude` and
  * renders templates. Throws a `ContextError` naming the first failing entry.
+ * When entries share a destination, a directory's expansion included, the
+ * later entry in config order wins and a warning names the destination; the
+ * returned files have unique `to` paths.
  */
 export const resolveFiles = async ({ cwd, index, files, template, warn }: ResolveFilesParams): Promise<SyncFile[]> => {
   // Promise.all would report whichever file fails first in time, so the reported
@@ -183,5 +186,22 @@ export const resolveFiles = async ({ cwd, index, files, template, warn }: Resolv
   if (failed !== undefined) {
     throw failed.reason;
   }
-  return resolved.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+  const entries = resolved.flatMap((r, j) =>
+    r.status === 'fulfilled' ? r.value.map((file) => ({ file, id: `patterns.${index}.files.${j}` })) : [],
+  );
+  // Rejecting a duplicate would fail configurations that ran before. The later
+  // entry wins, as it did when both reached GitHub, whose tree keeps the last
+  // entry for a path; dropping the earlier one here keeps the count, the pull
+  // request body and the synced files on what is committed.
+  const latest = new Map<string, (typeof entries)[number]>();
+  for (const entry of entries) {
+    const earlier = latest.get(entry.file.to);
+    if (earlier !== undefined) {
+      warn(
+        `${entry.id} - "${entry.file.to}" is also the destination of ${earlier.id}. The later entry wins: "${entry.file.from}" is synced to it, not "${earlier.file.from}".`,
+      );
+    }
+    latest.set(entry.file.to, entry);
+  }
+  return entries.filter((entry) => latest.get(entry.file.to) === entry).map(({ file }) => file);
 };

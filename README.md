@@ -409,6 +409,8 @@ Each `exclude` pattern is matched against the path relative to `from`, so `'*.tx
 
 A directory is expanded with its symbolic links followed, skipping entries whose name starts with a dot. A symbolic link that points back at one of its own parent directories fails the run, naming the link.
 
+When two entries of a pattern write to the same path in the target repository, including a file that a directory's expansion also writes, the later entry in `files` wins: its file is synced, and is the `from` shown in the PR body, and a warning names the path and both entries. `to` paths are compared after normalization, so `t.txt` and `./t.txt` are the same path.
+
 | Key       | Required | Type       | Description                                                                                                                                 |
 | :-------- | :------- | :--------- | :------------------------------------------------------------------------------------------------------------------------------------------ |
 | `from`    | `true`   | `string`   | Source file or directory path for synchronization                                                                                           |
@@ -515,6 +517,8 @@ The following template variables are available for various keys:
 | `changes`    | `{ from: string; to: string }[]` | List of added or modified files. Deleted paths are not included here       |
 | `deleted`    | `{ path: string }[]`             | List of paths removed by `delete_files`                                    |
 | `index`      | `number`                         | Index of the file synchronization pattern                                  |
+
+With `force: false`, a file an earlier run put on the PR branch stays there after the configuration stops listing it, and stays in `changes`. Its source is not known in this run, so its `from` is its `to`.
 
 A footer crediting `files-sync-action` is appended to the rendered body. It cannot be disabled.
 

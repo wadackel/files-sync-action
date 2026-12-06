@@ -1,21 +1,11 @@
 import * as core from '@actions/core';
 import { isHttpError } from './errors.js';
 import type { Inputs } from './inputs.js';
-import type { MergeMode, MergeStrategy } from './config.ts';
+import { parseRepositoryName, REPOSITORY_NAME_FORMAT, type MergeMode, type MergeStrategy } from './config.js';
 import { createOctokit } from './octokit.js';
 import { buildCommitSignature, type CommitSignature } from './signing.js';
 
 const removeAtMark = (input: string) => input.replace(/^@/, '');
-
-const parseRepositoryName = (name: string): [owner: string, repo: string, branch: string | undefined] => {
-  const [fullName = '', branch] = name.split('@');
-  const [owner, repo] = fullName.split('/');
-
-  if (!owner || !repo) {
-    throw new Error(`Repository name must be in the "owner/repo" format. ("${name}" is an invalid format)`);
-  }
-  return [owner, repo, branch];
-};
 
 export type Repository = {
   default_branch: string;
@@ -181,7 +171,13 @@ export const createGitHubRepository = async ({
   octokit,
   name,
 }: CreateGitHubRepositoryParams): Promise<GitHubRepository> => {
-  const [owner, repoName, baseBranch] = parseRepositoryName(name);
+  const parsed = parseRepositoryName(name);
+  if (parsed === undefined) {
+    throw new Error(
+      `Repository name must be in the ${REPOSITORY_NAME_FORMAT} format. ("${name}" is an invalid format)`,
+    );
+  }
+  const { owner, repo: repoName, branch: baseBranch } = parsed;
 
   const defaults = {
     owner,

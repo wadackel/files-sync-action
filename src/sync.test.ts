@@ -19,6 +19,7 @@ import {
   renderBranchName,
   resolveEntryConfig,
   syncRepository,
+  uniqueRepositories,
   type SyncRepositoryParams,
 } from './sync.js';
 
@@ -774,7 +775,7 @@ test.each([
     [
       "Sync branch conflict: these targets would share one branch and one pull request, and overwrite each other's commits:",
       `  - ${conflict}`,
-      'Give each pattern a branch of its own (keep <%- index %> in branch.format), and list a repository at most once per pattern: to sync to another target branch, put "owner/repo@branch" in a pattern of its own.',
+      'Give each pattern a branch of its own (keep <%- index %> in branch.format). To sync a repository to more than one target branch, put each "owner/repo" or "owner/repo@branch" in a pattern of its own.',
     ].join('\n'),
   );
 });
@@ -789,6 +790,22 @@ test('lists every target that shares a branch with an earlier one', () => {
   ).toThrow(
     /\n {2}- patterns\.0 "acme\/a" and patterns\.1 "acme\/a" .*\n {2}- patterns\.0 "acme\/a" and patterns\.2 "acme\/a@dev" /,
   );
+});
+
+test('drops, with a warning, a repository that repeats an earlier one of the pattern in any case', () => {
+  const warn = vi.fn();
+
+  const repositories = uniqueRepositories({
+    index: 2,
+    repositories: ['acme/a', 'acme/b@dev', 'ACME/A', 'acme/a@dev', 'Acme/B@dev', 'acme/b@Dev'],
+    warn,
+  });
+
+  expect(repositories).toEqual(['acme/a', 'acme/b@dev', 'acme/a@dev', 'acme/b@Dev']);
+  expect(warn.mock.calls).toEqual([
+    ['patterns.2 - "ACME/A" repeats "acme/a" in the repositories, so it is synchronized once.'],
+    ['patterns.2 - "Acme/B@dev" repeats "acme/b@dev" in the repositories, so it is synchronized once.'],
+  ]);
 });
 
 test('accepts targets that use different branches or different repositories', () => {

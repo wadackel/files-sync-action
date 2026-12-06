@@ -52464,16 +52464,25 @@ const run = async () => {
     try {
         patterns = config.patterns.map((entry, index) => {
             const cfg = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .resolveEntryConfig */ .pT)(settings, entry);
-            return { entry, cfg, branch: (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .renderBranchName */ .mL)({ config: cfg, index }) };
+            return {
+                entry,
+                cfg,
+                branch: (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .renderBranchName */ .mL)({ config: cfg, index }),
+                repositories: (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .uniqueRepositories */ .Ay)({
+                    index,
+                    repositories: entry.repositories,
+                    warn: (message) => _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .warning */ .$e(message),
+                }),
+            };
         });
-        (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .checkSyncBranches */ .YN)(patterns.flatMap(({ entry, branch }, index) => entry.repositories.map((name) => ({ index, name, branch }))));
+        (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .checkSyncBranches */ .YN)(patterns.flatMap(({ repositories, branch }, index) => repositories.map((name) => ({ index, name, branch }))));
     }
     catch (e) {
         (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
         return 1;
     }
     const control = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .createFailureControl */ .o0)({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
-    for (const [i, { entry, cfg, branch }] of patterns.entries()) {
+    for (const [i, { entry, cfg, branch, repositories }] of patterns.entries()) {
         _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .info */ .pq('	');
         _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`patterns.${i} - merged config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .json */ .Pq)(cfg)}`);
         let files;
@@ -52513,7 +52522,7 @@ const run = async () => {
         for (const deleteFile of deleteFiles) {
             _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`  - delete "${deleteFile.path}" of type "${deleteFile.type}"`);
         }
-        for (const name of entry.repositories) {
+        for (const name of repositories) {
             _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .info */ .pq('	');
             const sync = async () => {
                 const repo = await github
@@ -81422,7 +81431,8 @@ __nccwpck_require__.d(__webpack_exports__, {
   o0: () => (/* binding */ createFailureControl),
   mL: () => (/* binding */ renderBranchName),
   pT: () => (/* binding */ resolveEntryConfig),
-  sY: () => (/* binding */ syncRepository)
+  sY: () => (/* binding */ syncRepository),
+  Ay: () => (/* binding */ uniqueRepositories)
 });
 
 // EXTERNAL MODULE: ./node_modules/.pnpm/@actions+core@3.0.1/node_modules/@actions/core/lib/core.js + 17 modules
@@ -83337,21 +83347,49 @@ const renderBranchName = ({ config, index }) => renderIn(`patterns.${index} - Re
     repository: convertValidBranchName(constants/* GH_REPOSITORY */.p$),
     index,
 });
+const parseConfiguredRepository = (name) => {
+    const parsed = (0,config/* parseRepositoryName */.$M)(name);
+    if (parsed === undefined) {
+        throw new Error(`Repository name must be in the ${config/* REPOSITORY_NAME_FORMAT */.hK} format, not "${name}"`);
+    }
+    return parsed;
+};
+// GitHub matches owner and repository names in any case.
+const repositoryKey = ({ owner, repo }) => `${owner}/${repo}`.toLowerCase();
+/**
+ * The repositories of one pattern without the entries that repeat an earlier
+ * one: the same owner and repository in any case, with the same target branch
+ * part. Each dropped entry is reported through `warn`, since synchronizing it
+ * again would only repeat the same target.
+ */
+const uniqueRepositories = ({ index, repositories, warn, }) => {
+    const firstByKey = new Map();
+    for (const name of repositories) {
+        const parsed = parseConfiguredRepository(name);
+        const key = JSON.stringify([repositoryKey(parsed), parsed.branch ?? null]);
+        const first = firstByKey.get(key);
+        if (first === undefined) {
+            firstByKey.set(key, name);
+        }
+        else {
+            warn(`patterns.${index} - "${name}" repeats "${first}" in the repositories, so it is synchronized once.`);
+        }
+    }
+    return [...firstByKey.values()];
+};
 /**
  * Throws when two targets would synchronize through the same branch of one
  * repository: they would share one pull request, and each would overwrite the
- * other's commits. GitHub matches owner and repository names in any case.
+ * other's commits. `owner/repo` and `owner/repo@main` conflict even when
+ * main is the default branch, which is not known before the first request.
  */
 const checkSyncBranches = (targets) => {
     const firstByKey = new Map();
     const conflicts = [];
     for (const target of targets) {
-        const parsed = (0,config/* parseRepositoryName */.$M)(target.name);
-        if (parsed === undefined) {
-            throw new Error(`Repository name must be in the ${config/* REPOSITORY_NAME_FORMAT */.hK} format, not "${target.name}"`);
-        }
+        const parsed = parseConfiguredRepository(target.name);
         const repository = `${parsed.owner}/${parsed.repo}`;
-        const key = JSON.stringify([repository.toLowerCase(), target.branch]);
+        const key = JSON.stringify([repositoryKey(parsed), target.branch]);
         const first = firstByKey.get(key);
         if (first === undefined) {
             firstByKey.set(key, target);
@@ -83363,7 +83401,7 @@ const checkSyncBranches = (targets) => {
         throw new Error([
             "Sync branch conflict: these targets would share one branch and one pull request, and overwrite each other's commits:",
             ...conflicts.map((c) => `  - ${c}`),
-            'Give each pattern a branch of its own (keep <%- index %> in branch.format), and list a repository at most once per pattern: to sync to another target branch, put "owner/repo@branch" in a pattern of its own.',
+            'Give each pattern a branch of its own (keep <%- index %> in branch.format). To sync a repository to more than one target branch, put each "owner/repo" or "owner/repo@branch" in a pattern of its own.',
         ].join('\n'));
     }
 };

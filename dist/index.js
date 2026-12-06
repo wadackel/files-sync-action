@@ -52011,6 +52011,21 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
         // Fall back to request
         return mode;
     };
+    // The request layer sends a mutation again after a 5xx response or a
+    // dropped connection, and when GitHub had applied it, the second one fails
+    // on its effect: a merge with "Pull Request is not mergeable". The pull
+    // request is read again rather than the message matched.
+    const mutateUnlessApplied = async (number, mutate, applied) => {
+        try {
+            await mutate();
+        }
+        catch (e) {
+            const gpr = await getGraphPullRequest(number).catch(() => null);
+            if (gpr === null || !applied(gpr)) {
+                throw e;
+            }
+        }
+    };
     const disablePullRequestAutoMerge = async (id) => {
         await octokit.graphql(`
           mutation($id: ID!) {
@@ -52062,6 +52077,19 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
         });
     };
     //--- MERGE SUPPORT END ---
+    const findOpenPullRequest = async (branch, base) => {
+        const { data: prs } = await octokit.rest.pulls.list({
+            ...defaults,
+            state: 'open',
+            head: `${defaults.owner}:${branch}`,
+            ...(base !== undefined ? { base } : {}),
+        });
+        return prs[0] ?? null;
+    };
+    // Read after a failed write of the ref, since GitHub's message for a
+    // missing ref is not a documented contract. A failed read leaves it unknown.
+    // The base branch was read already, so a 404 is not an unreadable repository.
+    const isBranchMissing = (name) => octokit.rest.git.getRef({ ...defaults, ref: `heads/${name}` }).then(() => false, (e) => (0,errors/* isHttpError */.d)(e) && e.status === 404);
     const getBaseBranch = async () => {
         const { data: base } = await octokit.rest.git.getRef({
             ...defaults,
@@ -52075,36 +52103,50 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
         getBaseBranch,
         createBranch: async (name) => {
             const base = await getBaseBranch();
-            // update exisiting branch
-            const updated = await octokit.rest.git
-                .updateRef({
-                ...defaults,
-                ref: `heads/${name}`,
-                sha: base.sha,
-                force: true,
-            })
-                .then(({ data }) => data, () => null);
-            if (updated !== null) {
-                return {
-                    name,
-                    sha: updated.object.sha,
-                };
-            }
-            // create branch
-            const { data: ref } = await octokit.rest.git.createRef({
-                ...defaults,
-                ref: `refs/heads/${name}`,
-                sha: base.sha,
-            });
-            return {
-                name,
-                sha: ref.object.sha,
+            const moveRef = async () => {
+                const { data } = await octokit.rest.git.updateRef({
+                    ...defaults,
+                    ref: `heads/${name}`,
+                    sha: base.sha,
+                    force: true,
+                });
+                return { name, sha: data.object.sha };
             };
+            try {
+                return await moveRef();
+            }
+            catch (e) {
+                if (!(await isBranchMissing(name))) {
+                    throw e;
+                }
+            }
+            try {
+                const { data: ref } = await octokit.rest.git.createRef({
+                    ...defaults,
+                    ref: `refs/heads/${name}`,
+                    sha: base.sha,
+                });
+                return { name, sha: ref.object.sha };
+            }
+            catch (e) {
+                // A create GitHub applied before its response was lost is sent again
+                // and fails with "Reference already exists", so the ref that now
+                // exists is moved instead.
+                return await moveRef().catch(() => {
+                    throw e;
+                });
+            }
         },
         deleteBranch: async (name) => {
-            await octokit.rest.git.deleteRef({
+            await octokit.rest.git
+                .deleteRef({
                 ...defaults,
                 ref: `heads/${name}`,
+            })
+                .catch(async (e) => {
+                if (!(await isBranchMissing(name))) {
+                    throw e;
+                }
             });
         },
         createTree: async ({ parent, files, deleteFiles }) => {
@@ -52225,14 +52267,7 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
             });
             return diff.files;
         },
-        findExistingPullRequestByBranch: async (branch) => {
-            const { data: prs } = await octokit.rest.pulls.list({
-                ...defaults,
-                state: 'open',
-                head: `${defaults.owner}:${branch}`,
-            });
-            return prs[0] ?? null;
-        },
+        findExistingPullRequestByBranch: findOpenPullRequest,
         closePullRequest: async (number) => {
             await octokit.rest.pulls.update({
                 ...defaults,
@@ -52251,7 +52286,7 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
                 });
                 return data;
             }
-            else {
+            try {
                 const { data } = await octokit.rest.pulls.create({
                     ...defaults,
                     base: targetBranch,
@@ -52260,6 +52295,16 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
                     body,
                 });
                 return data;
+            }
+            catch (e) {
+                // A create GitHub applied before its response was lost or cut short
+                // is sent again and fails with "A pull request already exists". Only
+                // one against the base is taken: anyone may open one from the branch.
+                const created = await findOpenPullRequest(branch, targetBranch).catch(() => null);
+                if (created === null) {
+                    throw e;
+                }
+                return created;
             }
         },
         mergePullRequest: async ({ number, mode, strategy, commitHeadline, commitBody }) => {
@@ -52283,7 +52328,7 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
                 if (mode === 'auto' && same) {
                     return MergeResult.AlreadyHandled;
                 }
-                await disablePullRequestAutoMerge(gpr.id);
+                await mutateUnlessApplied(number, () => disablePullRequestAutoMerge(gpr.id), (read) => !read.autoMergeRequest);
             }
             if (!canMergePr(gpr, mode))
                 return MergeResult.Unmergeable;
@@ -52295,11 +52340,11 @@ const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promi
                 pullRequestId: gpr.id,
             };
             if (mode == 'auto') {
-                await enableGraphPullRequestAutoMerge(mergeInputs);
+                await mutateUnlessApplied(number, () => enableGraphPullRequestAutoMerge(mergeInputs), (read) => !!read.autoMergeRequest || read.isInMergeQueue || read.merged);
                 return MergeResult.Prepared;
             }
             else {
-                await mergeGraphPullRequest(mergeInputs);
+                await mutateUnlessApplied(number, () => mergeGraphPullRequest(mergeInputs), (read) => read.merged);
                 return MergeResult.Merged;
             }
         },

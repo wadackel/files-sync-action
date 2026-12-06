@@ -95,6 +95,7 @@ The main execution flow:
 - **src/config.ts**: Zod schemas for configuration validation. Defines `Config`, `PatternConfig`, `SettingsConfig`, and related types
 - **src/github.ts**: GitHub API wrapper using Octokit. Returns `GitHubRepository` interface with methods for branches, commits, PRs, and merging
 - **src/inputs.ts**: GitHub Actions input parsing and validation
+- **src/errors.ts**: `ContextError` for adding context to an error, and `formatError` for the failure log
 - **src/utils.ts**: Utility functions including `merge()` for deep merging configs, `convertValidBranchName()`, and `splitCommitMessage()`
 - **src/constants.ts**: Default configurations for commits, branches, PRs, and merge settings
 
@@ -103,16 +104,17 @@ The main execution flow:
 The codebase uses plain `async`/`await`, and failures are thrown:
 
 - A function that can fail returns its value (a `Promise` of it when async) and throws an `Error` on failure; there is no result wrapper to unpack
-- The `GitHubRepository` methods in `src/github.ts` reject with an `Error` whose message keeps the class name of the original error (`HttpError: ...`)
-- To add context, the caller catches and throws a new `Error`; in `src/main.ts`, `.catch(rethrow(...))` builds the message the failure log shows
+- The `GitHubRepository` methods in `src/github.ts` reject with the original error (an Octokit `HttpError`, a `GraphqlResponseError`, ...), never a copy of its message
+- To add context, wrap the error in a `ContextError` (`src/errors.ts`), which keeps it as `cause`; in `src/main.ts`, `.catch(rethrow('<context>: '))` names the step that failed
 - `run()` catches the failure of each repository's sync, then either fails the run or, with `continue_on_failure`, retries that repository at the end
+- Failures are logged through `formatError`: the first line is the context and the error (with the method, path and status of an Octokit `HttpError`), one `caused by:` line follows per cause, and the stacks go to the debug log only. Request bodies and headers are never logged
 
 Example pattern:
 
 ```typescript
 const existingPr = await repo
   .findExistingPullRequestByBranch(branch)
-  .catch(rethrow((m) => `${id} - Find existing pull request error: ${m}`));
+  .catch(rethrow(`${id} - Find existing pull request error: `));
 ```
 
 ### Configuration Inheritance
@@ -171,6 +173,7 @@ Install with `pnpm prepare` (runs `lefthook install`).
 Tests use Vitest. The test suite covers:
 
 - Utility functions (src/utils.test.ts)
+- Failure log formatting (src/errors.test.ts)
 - Configuration parsing and validation
 - E2E tests run in GitHub Actions (see .github/workflows/e2e.yaml)
 

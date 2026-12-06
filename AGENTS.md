@@ -22,11 +22,11 @@ pnpm build
 pnpm test
 pnpm test:watch
 
-# Type checking
+# Type checking (tsrs, the Rust port of tsc)
 pnpm typecheck
 
 # Linting and formatting
-pnpm lint              # oxlint only
+pnpm lint              # oxlint, including type-aware rules run by tsrs
 pnpm format            # oxlint --fix + oxfmt
 pnpm format:lint       # oxlint --fix only
 pnpm format:oxfmt      # oxfmt only

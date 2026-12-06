@@ -25,7 +25,7 @@ export type Inputs = {
 };
 
 export const getInputs = (): Inputs => {
-  const inputs = Object.create(null);
+  const inputs = Object.create(null) as Record<string, string | null>;
   for (const [key, required] of keys) {
     const v = core.getInput(key, { required });
     inputs[key] = !required && v === '' ? null : v;

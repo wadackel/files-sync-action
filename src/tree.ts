@@ -1,11 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { CommitFile, GitTree } from './github.js';
 
-/** The SHA Git gives a blob of `content`, written as UTF-8, as the GitHub API writes it. */
-export const gitBlobSha = (content: string): string => {
-  const body = Buffer.from(content, 'utf8');
-  return createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
-};
+/** The SHA Git gives a blob of `content`. */
+export const gitBlobSha = (content: Buffer): string =>
+  createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex');
 
 /** Whether `tree` has each file, with the same content and mode, and none of `deletePaths`. */
 export const hasFiles = (tree: GitTree, files: CommitFile[], deletePaths: string[]): boolean => {

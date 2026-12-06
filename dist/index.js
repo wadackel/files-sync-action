@@ -844,902 +844,6 @@ class DecodedURL extends URL {
 
 /***/ }),
 
-/***/ 9686:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.createFileSystemAdapter = exports.FILE_SYSTEM_ADAPTER = void 0;
-const fs = __nccwpck_require__(9896);
-exports.FILE_SYSTEM_ADAPTER = {
-    lstat: fs.lstat,
-    stat: fs.stat,
-    lstatSync: fs.lstatSync,
-    statSync: fs.statSync,
-    readdir: fs.readdir,
-    readdirSync: fs.readdirSync
-};
-function createFileSystemAdapter(fsMethods) {
-    if (fsMethods === undefined) {
-        return exports.FILE_SYSTEM_ADAPTER;
-    }
-    return Object.assign(Object.assign({}, exports.FILE_SYSTEM_ADAPTER), fsMethods);
-}
-exports.createFileSystemAdapter = createFileSystemAdapter;
-
-
-/***/ }),
-
-/***/ 2929:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.IS_SUPPORT_READDIR_WITH_FILE_TYPES = void 0;
-const NODE_PROCESS_VERSION_PARTS = process.versions.node.split('.');
-if (NODE_PROCESS_VERSION_PARTS[0] === undefined || NODE_PROCESS_VERSION_PARTS[1] === undefined) {
-    throw new Error(`Unexpected behavior. The 'process.versions.node' variable has invalid value: ${process.versions.node}`);
-}
-const MAJOR_VERSION = Number.parseInt(NODE_PROCESS_VERSION_PARTS[0], 10);
-const MINOR_VERSION = Number.parseInt(NODE_PROCESS_VERSION_PARTS[1], 10);
-const SUPPORTED_MAJOR_VERSION = 10;
-const SUPPORTED_MINOR_VERSION = 10;
-const IS_MATCHED_BY_MAJOR = MAJOR_VERSION > SUPPORTED_MAJOR_VERSION;
-const IS_MATCHED_BY_MAJOR_AND_MINOR = MAJOR_VERSION === SUPPORTED_MAJOR_VERSION && MINOR_VERSION >= SUPPORTED_MINOR_VERSION;
-/**
- * IS `true` for Node.js 10.10 and greater.
- */
-exports.IS_SUPPORT_READDIR_WITH_FILE_TYPES = IS_MATCHED_BY_MAJOR || IS_MATCHED_BY_MAJOR_AND_MINOR;
-
-
-/***/ }),
-
-/***/ 1116:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.Settings = exports.scandirSync = exports.scandir = void 0;
-const async = __nccwpck_require__(5849);
-const sync = __nccwpck_require__(9298);
-const settings_1 = __nccwpck_require__(1443);
-exports.Settings = settings_1.default;
-function scandir(path, optionsOrSettingsOrCallback, callback) {
-    if (typeof optionsOrSettingsOrCallback === 'function') {
-        async.read(path, getSettings(), optionsOrSettingsOrCallback);
-        return;
-    }
-    async.read(path, getSettings(optionsOrSettingsOrCallback), callback);
-}
-exports.scandir = scandir;
-function scandirSync(path, optionsOrSettings) {
-    const settings = getSettings(optionsOrSettings);
-    return sync.read(path, settings);
-}
-exports.scandirSync = scandirSync;
-function getSettings(settingsOrOptions = {}) {
-    if (settingsOrOptions instanceof settings_1.default) {
-        return settingsOrOptions;
-    }
-    return new settings_1.default(settingsOrOptions);
-}
-
-
-/***/ }),
-
-/***/ 5849:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.readdir = exports.readdirWithFileTypes = exports.read = void 0;
-const fsStat = __nccwpck_require__(7597);
-const rpl = __nccwpck_require__(5762);
-const constants_1 = __nccwpck_require__(2929);
-const utils = __nccwpck_require__(1742);
-const common = __nccwpck_require__(4704);
-function read(directory, settings, callback) {
-    if (!settings.stats && constants_1.IS_SUPPORT_READDIR_WITH_FILE_TYPES) {
-        readdirWithFileTypes(directory, settings, callback);
-        return;
-    }
-    readdir(directory, settings, callback);
-}
-exports.read = read;
-function readdirWithFileTypes(directory, settings, callback) {
-    settings.fs.readdir(directory, { withFileTypes: true }, (readdirError, dirents) => {
-        if (readdirError !== null) {
-            callFailureCallback(callback, readdirError);
-            return;
-        }
-        const entries = dirents.map((dirent) => ({
-            dirent,
-            name: dirent.name,
-            path: common.joinPathSegments(directory, dirent.name, settings.pathSegmentSeparator)
-        }));
-        if (!settings.followSymbolicLinks) {
-            callSuccessCallback(callback, entries);
-            return;
-        }
-        const tasks = entries.map((entry) => makeRplTaskEntry(entry, settings));
-        rpl(tasks, (rplError, rplEntries) => {
-            if (rplError !== null) {
-                callFailureCallback(callback, rplError);
-                return;
-            }
-            callSuccessCallback(callback, rplEntries);
-        });
-    });
-}
-exports.readdirWithFileTypes = readdirWithFileTypes;
-function makeRplTaskEntry(entry, settings) {
-    return (done) => {
-        if (!entry.dirent.isSymbolicLink()) {
-            done(null, entry);
-            return;
-        }
-        settings.fs.stat(entry.path, (statError, stats) => {
-            if (statError !== null) {
-                if (settings.throwErrorOnBrokenSymbolicLink) {
-                    done(statError);
-                    return;
-                }
-                done(null, entry);
-                return;
-            }
-            entry.dirent = utils.fs.createDirentFromStats(entry.name, stats);
-            done(null, entry);
-        });
-    };
-}
-function readdir(directory, settings, callback) {
-    settings.fs.readdir(directory, (readdirError, names) => {
-        if (readdirError !== null) {
-            callFailureCallback(callback, readdirError);
-            return;
-        }
-        const tasks = names.map((name) => {
-            const path = common.joinPathSegments(directory, name, settings.pathSegmentSeparator);
-            return (done) => {
-                fsStat.stat(path, settings.fsStatSettings, (error, stats) => {
-                    if (error !== null) {
-                        done(error);
-                        return;
-                    }
-                    const entry = {
-                        name,
-                        path,
-                        dirent: utils.fs.createDirentFromStats(name, stats)
-                    };
-                    if (settings.stats) {
-                        entry.stats = stats;
-                    }
-                    done(null, entry);
-                });
-            };
-        });
-        rpl(tasks, (rplError, entries) => {
-            if (rplError !== null) {
-                callFailureCallback(callback, rplError);
-                return;
-            }
-            callSuccessCallback(callback, entries);
-        });
-    });
-}
-exports.readdir = readdir;
-function callFailureCallback(callback, error) {
-    callback(error);
-}
-function callSuccessCallback(callback, result) {
-    callback(null, result);
-}
-
-
-/***/ }),
-
-/***/ 4704:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.joinPathSegments = void 0;
-function joinPathSegments(a, b, separator) {
-    /**
-     * The correct handling of cases when the first segment is a root (`/`, `C:/`) or UNC path (`//?/C:/`).
-     */
-    if (a.endsWith(separator)) {
-        return a + b;
-    }
-    return a + separator + b;
-}
-exports.joinPathSegments = joinPathSegments;
-
-
-/***/ }),
-
-/***/ 9298:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.readdir = exports.readdirWithFileTypes = exports.read = void 0;
-const fsStat = __nccwpck_require__(7597);
-const constants_1 = __nccwpck_require__(2929);
-const utils = __nccwpck_require__(1742);
-const common = __nccwpck_require__(4704);
-function read(directory, settings) {
-    if (!settings.stats && constants_1.IS_SUPPORT_READDIR_WITH_FILE_TYPES) {
-        return readdirWithFileTypes(directory, settings);
-    }
-    return readdir(directory, settings);
-}
-exports.read = read;
-function readdirWithFileTypes(directory, settings) {
-    const dirents = settings.fs.readdirSync(directory, { withFileTypes: true });
-    return dirents.map((dirent) => {
-        const entry = {
-            dirent,
-            name: dirent.name,
-            path: common.joinPathSegments(directory, dirent.name, settings.pathSegmentSeparator)
-        };
-        if (entry.dirent.isSymbolicLink() && settings.followSymbolicLinks) {
-            try {
-                const stats = settings.fs.statSync(entry.path);
-                entry.dirent = utils.fs.createDirentFromStats(entry.name, stats);
-            }
-            catch (error) {
-                if (settings.throwErrorOnBrokenSymbolicLink) {
-                    throw error;
-                }
-            }
-        }
-        return entry;
-    });
-}
-exports.readdirWithFileTypes = readdirWithFileTypes;
-function readdir(directory, settings) {
-    const names = settings.fs.readdirSync(directory);
-    return names.map((name) => {
-        const entryPath = common.joinPathSegments(directory, name, settings.pathSegmentSeparator);
-        const stats = fsStat.statSync(entryPath, settings.fsStatSettings);
-        const entry = {
-            name,
-            path: entryPath,
-            dirent: utils.fs.createDirentFromStats(name, stats)
-        };
-        if (settings.stats) {
-            entry.stats = stats;
-        }
-        return entry;
-    });
-}
-exports.readdir = readdir;
-
-
-/***/ }),
-
-/***/ 1443:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const path = __nccwpck_require__(6928);
-const fsStat = __nccwpck_require__(7597);
-const fs = __nccwpck_require__(9686);
-class Settings {
-    constructor(_options = {}) {
-        this._options = _options;
-        this.followSymbolicLinks = this._getValue(this._options.followSymbolicLinks, false);
-        this.fs = fs.createFileSystemAdapter(this._options.fs);
-        this.pathSegmentSeparator = this._getValue(this._options.pathSegmentSeparator, path.sep);
-        this.stats = this._getValue(this._options.stats, false);
-        this.throwErrorOnBrokenSymbolicLink = this._getValue(this._options.throwErrorOnBrokenSymbolicLink, true);
-        this.fsStatSettings = new fsStat.Settings({
-            followSymbolicLink: this.followSymbolicLinks,
-            fs: this.fs,
-            throwErrorOnBrokenSymbolicLink: this.throwErrorOnBrokenSymbolicLink
-        });
-    }
-    _getValue(option, value) {
-        return option !== null && option !== void 0 ? option : value;
-    }
-}
-exports["default"] = Settings;
-
-
-/***/ }),
-
-/***/ 1639:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.createDirentFromStats = void 0;
-class DirentFromStats {
-    constructor(name, stats) {
-        this.name = name;
-        this.isBlockDevice = stats.isBlockDevice.bind(stats);
-        this.isCharacterDevice = stats.isCharacterDevice.bind(stats);
-        this.isDirectory = stats.isDirectory.bind(stats);
-        this.isFIFO = stats.isFIFO.bind(stats);
-        this.isFile = stats.isFile.bind(stats);
-        this.isSocket = stats.isSocket.bind(stats);
-        this.isSymbolicLink = stats.isSymbolicLink.bind(stats);
-    }
-}
-function createDirentFromStats(name, stats) {
-    return new DirentFromStats(name, stats);
-}
-exports.createDirentFromStats = createDirentFromStats;
-
-
-/***/ }),
-
-/***/ 1742:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.fs = void 0;
-const fs = __nccwpck_require__(1639);
-exports.fs = fs;
-
-
-/***/ }),
-
-/***/ 7007:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.createFileSystemAdapter = exports.FILE_SYSTEM_ADAPTER = void 0;
-const fs = __nccwpck_require__(9896);
-exports.FILE_SYSTEM_ADAPTER = {
-    lstat: fs.lstat,
-    stat: fs.stat,
-    lstatSync: fs.lstatSync,
-    statSync: fs.statSync
-};
-function createFileSystemAdapter(fsMethods) {
-    if (fsMethods === undefined) {
-        return exports.FILE_SYSTEM_ADAPTER;
-    }
-    return Object.assign(Object.assign({}, exports.FILE_SYSTEM_ADAPTER), fsMethods);
-}
-exports.createFileSystemAdapter = createFileSystemAdapter;
-
-
-/***/ }),
-
-/***/ 7597:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.statSync = exports.stat = exports.Settings = void 0;
-const async = __nccwpck_require__(3708);
-const sync = __nccwpck_require__(2197);
-const settings_1 = __nccwpck_require__(8704);
-exports.Settings = settings_1.default;
-function stat(path, optionsOrSettingsOrCallback, callback) {
-    if (typeof optionsOrSettingsOrCallback === 'function') {
-        async.read(path, getSettings(), optionsOrSettingsOrCallback);
-        return;
-    }
-    async.read(path, getSettings(optionsOrSettingsOrCallback), callback);
-}
-exports.stat = stat;
-function statSync(path, optionsOrSettings) {
-    const settings = getSettings(optionsOrSettings);
-    return sync.read(path, settings);
-}
-exports.statSync = statSync;
-function getSettings(settingsOrOptions = {}) {
-    if (settingsOrOptions instanceof settings_1.default) {
-        return settingsOrOptions;
-    }
-    return new settings_1.default(settingsOrOptions);
-}
-
-
-/***/ }),
-
-/***/ 3708:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.read = void 0;
-function read(path, settings, callback) {
-    settings.fs.lstat(path, (lstatError, lstat) => {
-        if (lstatError !== null) {
-            callFailureCallback(callback, lstatError);
-            return;
-        }
-        if (!lstat.isSymbolicLink() || !settings.followSymbolicLink) {
-            callSuccessCallback(callback, lstat);
-            return;
-        }
-        settings.fs.stat(path, (statError, stat) => {
-            if (statError !== null) {
-                if (settings.throwErrorOnBrokenSymbolicLink) {
-                    callFailureCallback(callback, statError);
-                    return;
-                }
-                callSuccessCallback(callback, lstat);
-                return;
-            }
-            if (settings.markSymbolicLink) {
-                stat.isSymbolicLink = () => true;
-            }
-            callSuccessCallback(callback, stat);
-        });
-    });
-}
-exports.read = read;
-function callFailureCallback(callback, error) {
-    callback(error);
-}
-function callSuccessCallback(callback, result) {
-    callback(null, result);
-}
-
-
-/***/ }),
-
-/***/ 2197:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.read = void 0;
-function read(path, settings) {
-    const lstat = settings.fs.lstatSync(path);
-    if (!lstat.isSymbolicLink() || !settings.followSymbolicLink) {
-        return lstat;
-    }
-    try {
-        const stat = settings.fs.statSync(path);
-        if (settings.markSymbolicLink) {
-            stat.isSymbolicLink = () => true;
-        }
-        return stat;
-    }
-    catch (error) {
-        if (!settings.throwErrorOnBrokenSymbolicLink) {
-            return lstat;
-        }
-        throw error;
-    }
-}
-exports.read = read;
-
-
-/***/ }),
-
-/***/ 8704:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const fs = __nccwpck_require__(7007);
-class Settings {
-    constructor(_options = {}) {
-        this._options = _options;
-        this.followSymbolicLink = this._getValue(this._options.followSymbolicLink, true);
-        this.fs = fs.createFileSystemAdapter(this._options.fs);
-        this.markSymbolicLink = this._getValue(this._options.markSymbolicLink, false);
-        this.throwErrorOnBrokenSymbolicLink = this._getValue(this._options.throwErrorOnBrokenSymbolicLink, true);
-    }
-    _getValue(option, value) {
-        return option !== null && option !== void 0 ? option : value;
-    }
-}
-exports["default"] = Settings;
-
-
-/***/ }),
-
-/***/ 9009:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.Settings = exports.walkStream = exports.walkSync = exports.walk = void 0;
-const async_1 = __nccwpck_require__(5464);
-const stream_1 = __nccwpck_require__(9810);
-const sync_1 = __nccwpck_require__(7049);
-const settings_1 = __nccwpck_require__(4940);
-exports.Settings = settings_1.default;
-function walk(directory, optionsOrSettingsOrCallback, callback) {
-    if (typeof optionsOrSettingsOrCallback === 'function') {
-        new async_1.default(directory, getSettings()).read(optionsOrSettingsOrCallback);
-        return;
-    }
-    new async_1.default(directory, getSettings(optionsOrSettingsOrCallback)).read(callback);
-}
-exports.walk = walk;
-function walkSync(directory, optionsOrSettings) {
-    const settings = getSettings(optionsOrSettings);
-    const provider = new sync_1.default(directory, settings);
-    return provider.read();
-}
-exports.walkSync = walkSync;
-function walkStream(directory, optionsOrSettings) {
-    const settings = getSettings(optionsOrSettings);
-    const provider = new stream_1.default(directory, settings);
-    return provider.read();
-}
-exports.walkStream = walkStream;
-function getSettings(settingsOrOptions = {}) {
-    if (settingsOrOptions instanceof settings_1.default) {
-        return settingsOrOptions;
-    }
-    return new settings_1.default(settingsOrOptions);
-}
-
-
-/***/ }),
-
-/***/ 5464:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const async_1 = __nccwpck_require__(1002);
-class AsyncProvider {
-    constructor(_root, _settings) {
-        this._root = _root;
-        this._settings = _settings;
-        this._reader = new async_1.default(this._root, this._settings);
-        this._storage = [];
-    }
-    read(callback) {
-        this._reader.onError((error) => {
-            callFailureCallback(callback, error);
-        });
-        this._reader.onEntry((entry) => {
-            this._storage.push(entry);
-        });
-        this._reader.onEnd(() => {
-            callSuccessCallback(callback, this._storage);
-        });
-        this._reader.read();
-    }
-}
-exports["default"] = AsyncProvider;
-function callFailureCallback(callback, error) {
-    callback(error);
-}
-function callSuccessCallback(callback, entries) {
-    callback(null, entries);
-}
-
-
-/***/ }),
-
-/***/ 9810:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const stream_1 = __nccwpck_require__(2203);
-const async_1 = __nccwpck_require__(1002);
-class StreamProvider {
-    constructor(_root, _settings) {
-        this._root = _root;
-        this._settings = _settings;
-        this._reader = new async_1.default(this._root, this._settings);
-        this._stream = new stream_1.Readable({
-            objectMode: true,
-            read: () => { },
-            destroy: () => {
-                if (!this._reader.isDestroyed) {
-                    this._reader.destroy();
-                }
-            }
-        });
-    }
-    read() {
-        this._reader.onError((error) => {
-            this._stream.emit('error', error);
-        });
-        this._reader.onEntry((entry) => {
-            this._stream.push(entry);
-        });
-        this._reader.onEnd(() => {
-            this._stream.push(null);
-        });
-        this._reader.read();
-        return this._stream;
-    }
-}
-exports["default"] = StreamProvider;
-
-
-/***/ }),
-
-/***/ 7049:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const sync_1 = __nccwpck_require__(6783);
-class SyncProvider {
-    constructor(_root, _settings) {
-        this._root = _root;
-        this._settings = _settings;
-        this._reader = new sync_1.default(this._root, this._settings);
-    }
-    read() {
-        return this._reader.read();
-    }
-}
-exports["default"] = SyncProvider;
-
-
-/***/ }),
-
-/***/ 1002:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const events_1 = __nccwpck_require__(4434);
-const fsScandir = __nccwpck_require__(1116);
-const fastq = __nccwpck_require__(335);
-const common = __nccwpck_require__(57);
-const reader_1 = __nccwpck_require__(2423);
-class AsyncReader extends reader_1.default {
-    constructor(_root, _settings) {
-        super(_root, _settings);
-        this._settings = _settings;
-        this._scandir = fsScandir.scandir;
-        this._emitter = new events_1.EventEmitter();
-        this._queue = fastq(this._worker.bind(this), this._settings.concurrency);
-        this._isFatalError = false;
-        this._isDestroyed = false;
-        this._queue.drain = () => {
-            if (!this._isFatalError) {
-                this._emitter.emit('end');
-            }
-        };
-    }
-    read() {
-        this._isFatalError = false;
-        this._isDestroyed = false;
-        setImmediate(() => {
-            this._pushToQueue(this._root, this._settings.basePath);
-        });
-        return this._emitter;
-    }
-    get isDestroyed() {
-        return this._isDestroyed;
-    }
-    destroy() {
-        if (this._isDestroyed) {
-            throw new Error('The reader is already destroyed');
-        }
-        this._isDestroyed = true;
-        this._queue.killAndDrain();
-    }
-    onEntry(callback) {
-        this._emitter.on('entry', callback);
-    }
-    onError(callback) {
-        this._emitter.once('error', callback);
-    }
-    onEnd(callback) {
-        this._emitter.once('end', callback);
-    }
-    _pushToQueue(directory, base) {
-        const queueItem = { directory, base };
-        this._queue.push(queueItem, (error) => {
-            if (error !== null) {
-                this._handleError(error);
-            }
-        });
-    }
-    _worker(item, done) {
-        this._scandir(item.directory, this._settings.fsScandirSettings, (error, entries) => {
-            if (error !== null) {
-                done(error, undefined);
-                return;
-            }
-            for (const entry of entries) {
-                this._handleEntry(entry, item.base);
-            }
-            done(null, undefined);
-        });
-    }
-    _handleError(error) {
-        if (this._isDestroyed || !common.isFatalError(this._settings, error)) {
-            return;
-        }
-        this._isFatalError = true;
-        this._isDestroyed = true;
-        this._emitter.emit('error', error);
-    }
-    _handleEntry(entry, base) {
-        if (this._isDestroyed || this._isFatalError) {
-            return;
-        }
-        const fullpath = entry.path;
-        if (base !== undefined) {
-            entry.path = common.joinPathSegments(base, entry.name, this._settings.pathSegmentSeparator);
-        }
-        if (common.isAppliedFilter(this._settings.entryFilter, entry)) {
-            this._emitEntry(entry);
-        }
-        if (entry.dirent.isDirectory() && common.isAppliedFilter(this._settings.deepFilter, entry)) {
-            this._pushToQueue(fullpath, base === undefined ? undefined : entry.path);
-        }
-    }
-    _emitEntry(entry) {
-        this._emitter.emit('entry', entry);
-    }
-}
-exports["default"] = AsyncReader;
-
-
-/***/ }),
-
-/***/ 57:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.joinPathSegments = exports.replacePathSegmentSeparator = exports.isAppliedFilter = exports.isFatalError = void 0;
-function isFatalError(settings, error) {
-    if (settings.errorFilter === null) {
-        return true;
-    }
-    return !settings.errorFilter(error);
-}
-exports.isFatalError = isFatalError;
-function isAppliedFilter(filter, value) {
-    return filter === null || filter(value);
-}
-exports.isAppliedFilter = isAppliedFilter;
-function replacePathSegmentSeparator(filepath, separator) {
-    return filepath.split(/[/\\]/).join(separator);
-}
-exports.replacePathSegmentSeparator = replacePathSegmentSeparator;
-function joinPathSegments(a, b, separator) {
-    if (a === '') {
-        return b;
-    }
-    /**
-     * The correct handling of cases when the first segment is a root (`/`, `C:/`) or UNC path (`//?/C:/`).
-     */
-    if (a.endsWith(separator)) {
-        return a + b;
-    }
-    return a + separator + b;
-}
-exports.joinPathSegments = joinPathSegments;
-
-
-/***/ }),
-
-/***/ 2423:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const common = __nccwpck_require__(57);
-class Reader {
-    constructor(_root, _settings) {
-        this._root = _root;
-        this._settings = _settings;
-        this._root = common.replacePathSegmentSeparator(_root, _settings.pathSegmentSeparator);
-    }
-}
-exports["default"] = Reader;
-
-
-/***/ }),
-
-/***/ 6783:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const fsScandir = __nccwpck_require__(1116);
-const common = __nccwpck_require__(57);
-const reader_1 = __nccwpck_require__(2423);
-class SyncReader extends reader_1.default {
-    constructor() {
-        super(...arguments);
-        this._scandir = fsScandir.scandirSync;
-        this._storage = [];
-        this._queue = new Set();
-    }
-    read() {
-        this._pushToQueue(this._root, this._settings.basePath);
-        this._handleQueue();
-        return this._storage;
-    }
-    _pushToQueue(directory, base) {
-        this._queue.add({ directory, base });
-    }
-    _handleQueue() {
-        for (const item of this._queue.values()) {
-            this._handleDirectory(item.directory, item.base);
-        }
-    }
-    _handleDirectory(directory, base) {
-        try {
-            const entries = this._scandir(directory, this._settings.fsScandirSettings);
-            for (const entry of entries) {
-                this._handleEntry(entry, base);
-            }
-        }
-        catch (error) {
-            this._handleError(error);
-        }
-    }
-    _handleError(error) {
-        if (!common.isFatalError(this._settings, error)) {
-            return;
-        }
-        throw error;
-    }
-    _handleEntry(entry, base) {
-        const fullpath = entry.path;
-        if (base !== undefined) {
-            entry.path = common.joinPathSegments(base, entry.name, this._settings.pathSegmentSeparator);
-        }
-        if (common.isAppliedFilter(this._settings.entryFilter, entry)) {
-            this._pushToStorage(entry);
-        }
-        if (entry.dirent.isDirectory() && common.isAppliedFilter(this._settings.deepFilter, entry)) {
-            this._pushToQueue(fullpath, base === undefined ? undefined : entry.path);
-        }
-    }
-    _pushToStorage(entry) {
-        this._storage.push(entry);
-    }
-}
-exports["default"] = SyncReader;
-
-
-/***/ }),
-
-/***/ 4940:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const path = __nccwpck_require__(6928);
-const fsScandir = __nccwpck_require__(1116);
-class Settings {
-    constructor(_options = {}) {
-        this._options = _options;
-        this.basePath = this._getValue(this._options.basePath, undefined);
-        this.concurrency = this._getValue(this._options.concurrency, Number.POSITIVE_INFINITY);
-        this.deepFilter = this._getValue(this._options.deepFilter, null);
-        this.entryFilter = this._getValue(this._options.entryFilter, null);
-        this.errorFilter = this._getValue(this._options.errorFilter, null);
-        this.pathSegmentSeparator = this._getValue(this._options.pathSegmentSeparator, path.sep);
-        this.fsScandirSettings = new fsScandir.Settings({
-            followSymbolicLinks: this._options.followSymbolicLinks,
-            fs: this._options.fs,
-            pathSegmentSeparator: this._options.pathSegmentSeparator,
-            stats: this._options.stats,
-            throwErrorOnBrokenSymbolicLink: this._options.throwErrorOnBrokenSymbolicLink
-        });
-    }
-    _getValue(option, value) {
-        return option !== null && option !== void 0 ? option : value;
-    }
-}
-exports["default"] = Settings;
-
-
-/***/ }),
-
 /***/ 8751:
 /***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
 
@@ -2674,1677 +1778,6 @@ exports.flatten = (...args) => {
 
 /***/ }),
 
-/***/ 5161:
-/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
-
-
-const taskManager = __nccwpck_require__(3088);
-const async_1 = __nccwpck_require__(8656);
-const stream_1 = __nccwpck_require__(3994);
-const sync_1 = __nccwpck_require__(3473);
-const settings_1 = __nccwpck_require__(532);
-const utils = __nccwpck_require__(315);
-async function FastGlob(source, options) {
-    assertPatternsInput(source);
-    const works = getWorks(source, async_1.default, options);
-    const result = await Promise.all(works);
-    return utils.array.flatten(result);
-}
-// https://github.com/typescript-eslint/typescript-eslint/issues/60
-// eslint-disable-next-line no-redeclare
-(function (FastGlob) {
-    FastGlob.glob = FastGlob;
-    FastGlob.globSync = sync;
-    FastGlob.globStream = stream;
-    FastGlob.async = FastGlob;
-    function sync(source, options) {
-        assertPatternsInput(source);
-        const works = getWorks(source, sync_1.default, options);
-        return utils.array.flatten(works);
-    }
-    FastGlob.sync = sync;
-    function stream(source, options) {
-        assertPatternsInput(source);
-        const works = getWorks(source, stream_1.default, options);
-        /**
-         * The stream returned by the provider cannot work with an asynchronous iterator.
-         * To support asynchronous iterators, regardless of the number of tasks, we always multiplex streams.
-         * This affects performance (+25%). I don't see best solution right now.
-         */
-        return utils.stream.merge(works);
-    }
-    FastGlob.stream = stream;
-    function generateTasks(source, options) {
-        assertPatternsInput(source);
-        const patterns = [].concat(source);
-        const settings = new settings_1.default(options);
-        return taskManager.generate(patterns, settings);
-    }
-    FastGlob.generateTasks = generateTasks;
-    function isDynamicPattern(source, options) {
-        assertPatternsInput(source);
-        const settings = new settings_1.default(options);
-        return utils.pattern.isDynamicPattern(source, settings);
-    }
-    FastGlob.isDynamicPattern = isDynamicPattern;
-    function escapePath(source) {
-        assertPatternsInput(source);
-        return utils.path.escape(source);
-    }
-    FastGlob.escapePath = escapePath;
-    function convertPathToPattern(source) {
-        assertPatternsInput(source);
-        return utils.path.convertPathToPattern(source);
-    }
-    FastGlob.convertPathToPattern = convertPathToPattern;
-    let posix;
-    (function (posix) {
-        function escapePath(source) {
-            assertPatternsInput(source);
-            return utils.path.escapePosixPath(source);
-        }
-        posix.escapePath = escapePath;
-        function convertPathToPattern(source) {
-            assertPatternsInput(source);
-            return utils.path.convertPosixPathToPattern(source);
-        }
-        posix.convertPathToPattern = convertPathToPattern;
-    })(posix = FastGlob.posix || (FastGlob.posix = {}));
-    let win32;
-    (function (win32) {
-        function escapePath(source) {
-            assertPatternsInput(source);
-            return utils.path.escapeWindowsPath(source);
-        }
-        win32.escapePath = escapePath;
-        function convertPathToPattern(source) {
-            assertPatternsInput(source);
-            return utils.path.convertWindowsPathToPattern(source);
-        }
-        win32.convertPathToPattern = convertPathToPattern;
-    })(win32 = FastGlob.win32 || (FastGlob.win32 = {}));
-})(FastGlob || (FastGlob = {}));
-function getWorks(source, _Provider, options) {
-    const patterns = [].concat(source);
-    const settings = new settings_1.default(options);
-    const tasks = taskManager.generate(patterns, settings);
-    const provider = new _Provider(settings);
-    return tasks.map(provider.read, provider);
-}
-function assertPatternsInput(input) {
-    const source = [].concat(input);
-    const isValidSource = source.every((item) => utils.string.isString(item) && !utils.string.isEmpty(item));
-    if (!isValidSource) {
-        throw new TypeError('Patterns must be a string (non empty) or an array of strings');
-    }
-}
-module.exports = FastGlob;
-
-
-/***/ }),
-
-/***/ 3088:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.convertPatternGroupToTask = exports.convertPatternGroupsToTasks = exports.groupPatternsByBaseDirectory = exports.getNegativePatternsAsPositive = exports.getPositivePatterns = exports.convertPatternsToTasks = exports.generate = void 0;
-const utils = __nccwpck_require__(315);
-function generate(input, settings) {
-    const patterns = processPatterns(input, settings);
-    const ignore = processPatterns(settings.ignore, settings);
-    const positivePatterns = getPositivePatterns(patterns);
-    const negativePatterns = getNegativePatternsAsPositive(patterns, ignore);
-    const staticPatterns = positivePatterns.filter((pattern) => utils.pattern.isStaticPattern(pattern, settings));
-    const dynamicPatterns = positivePatterns.filter((pattern) => utils.pattern.isDynamicPattern(pattern, settings));
-    const staticTasks = convertPatternsToTasks(staticPatterns, negativePatterns, /* dynamic */ false);
-    const dynamicTasks = convertPatternsToTasks(dynamicPatterns, negativePatterns, /* dynamic */ true);
-    return staticTasks.concat(dynamicTasks);
-}
-exports.generate = generate;
-function processPatterns(input, settings) {
-    let patterns = input;
-    /**
-     * The original pattern like `{,*,**,a/*}` can lead to problems checking the depth when matching entry
-     * and some problems with the micromatch package (see fast-glob issues: #365, #394).
-     *
-     * To solve this problem, we expand all patterns containing brace expansion. This can lead to a slight slowdown
-     * in matching in the case of a large set of patterns after expansion.
-     */
-    if (settings.braceExpansion) {
-        patterns = utils.pattern.expandPatternsWithBraceExpansion(patterns);
-    }
-    /**
-     * If the `baseNameMatch` option is enabled, we must add globstar to patterns, so that they can be used
-     * at any nesting level.
-     *
-     * We do this here, because otherwise we have to complicate the filtering logic. For example, we need to change
-     * the pattern in the filter before creating a regular expression. There is no need to change the patterns
-     * in the application. Only on the input.
-     */
-    if (settings.baseNameMatch) {
-        patterns = patterns.map((pattern) => pattern.includes('/') ? pattern : `**/${pattern}`);
-    }
-    /**
-     * This method also removes duplicate slashes that may have been in the pattern or formed as a result of expansion.
-     */
-    return patterns.map((pattern) => utils.pattern.removeDuplicateSlashes(pattern));
-}
-/**
- * Returns tasks grouped by basic pattern directories.
- *
- * Patterns that can be found inside (`./`) and outside (`../`) the current directory are handled separately.
- * This is necessary because directory traversal starts at the base directory and goes deeper.
- */
-function convertPatternsToTasks(positive, negative, dynamic) {
-    const tasks = [];
-    const patternsOutsideCurrentDirectory = utils.pattern.getPatternsOutsideCurrentDirectory(positive);
-    const patternsInsideCurrentDirectory = utils.pattern.getPatternsInsideCurrentDirectory(positive);
-    const outsideCurrentDirectoryGroup = groupPatternsByBaseDirectory(patternsOutsideCurrentDirectory);
-    const insideCurrentDirectoryGroup = groupPatternsByBaseDirectory(patternsInsideCurrentDirectory);
-    tasks.push(...convertPatternGroupsToTasks(outsideCurrentDirectoryGroup, negative, dynamic));
-    /*
-     * For the sake of reducing future accesses to the file system, we merge all tasks within the current directory
-     * into a global task, if at least one pattern refers to the root (`.`). In this case, the global task covers the rest.
-     */
-    if ('.' in insideCurrentDirectoryGroup) {
-        tasks.push(convertPatternGroupToTask('.', patternsInsideCurrentDirectory, negative, dynamic));
-    }
-    else {
-        tasks.push(...convertPatternGroupsToTasks(insideCurrentDirectoryGroup, negative, dynamic));
-    }
-    return tasks;
-}
-exports.convertPatternsToTasks = convertPatternsToTasks;
-function getPositivePatterns(patterns) {
-    return utils.pattern.getPositivePatterns(patterns);
-}
-exports.getPositivePatterns = getPositivePatterns;
-function getNegativePatternsAsPositive(patterns, ignore) {
-    const negative = utils.pattern.getNegativePatterns(patterns).concat(ignore);
-    const positive = negative.map(utils.pattern.convertToPositivePattern);
-    return positive;
-}
-exports.getNegativePatternsAsPositive = getNegativePatternsAsPositive;
-function groupPatternsByBaseDirectory(patterns) {
-    const group = {};
-    return patterns.reduce((collection, pattern) => {
-        const base = utils.pattern.getBaseDirectory(pattern);
-        if (base in collection) {
-            collection[base].push(pattern);
-        }
-        else {
-            collection[base] = [pattern];
-        }
-        return collection;
-    }, group);
-}
-exports.groupPatternsByBaseDirectory = groupPatternsByBaseDirectory;
-function convertPatternGroupsToTasks(positive, negative, dynamic) {
-    return Object.keys(positive).map((base) => {
-        return convertPatternGroupToTask(base, positive[base], negative, dynamic);
-    });
-}
-exports.convertPatternGroupsToTasks = convertPatternGroupsToTasks;
-function convertPatternGroupToTask(base, positive, negative, dynamic) {
-    return {
-        dynamic,
-        positive,
-        negative,
-        base,
-        patterns: [].concat(positive, negative.map(utils.pattern.convertToNegativePattern))
-    };
-}
-exports.convertPatternGroupToTask = convertPatternGroupToTask;
-
-
-/***/ }),
-
-/***/ 8656:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const async_1 = __nccwpck_require__(2690);
-const provider_1 = __nccwpck_require__(7335);
-class ProviderAsync extends provider_1.default {
-    constructor() {
-        super(...arguments);
-        this._reader = new async_1.default(this._settings);
-    }
-    async read(task) {
-        const root = this._getRootDirectory(task);
-        const options = this._getReaderOptions(task);
-        const entries = await this.api(root, task, options);
-        return entries.map((entry) => options.transform(entry));
-    }
-    api(root, task, options) {
-        if (task.dynamic) {
-            return this._reader.dynamic(root, options);
-        }
-        return this._reader.static(task.patterns, options);
-    }
-}
-exports["default"] = ProviderAsync;
-
-
-/***/ }),
-
-/***/ 9668:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const utils = __nccwpck_require__(315);
-const partial_1 = __nccwpck_require__(2923);
-class DeepFilter {
-    constructor(_settings, _micromatchOptions) {
-        this._settings = _settings;
-        this._micromatchOptions = _micromatchOptions;
-    }
-    getFilter(basePath, positive, negative) {
-        const matcher = this._getMatcher(positive);
-        const negativeRe = this._getNegativePatternsRe(negative);
-        return (entry) => this._filter(basePath, entry, matcher, negativeRe);
-    }
-    _getMatcher(patterns) {
-        return new partial_1.default(patterns, this._settings, this._micromatchOptions);
-    }
-    _getNegativePatternsRe(patterns) {
-        const affectDepthOfReadingPatterns = patterns.filter(utils.pattern.isAffectDepthOfReadingPattern);
-        return utils.pattern.convertPatternsToRe(affectDepthOfReadingPatterns, this._micromatchOptions);
-    }
-    _filter(basePath, entry, matcher, negativeRe) {
-        if (this._isSkippedByDeep(basePath, entry.path)) {
-            return false;
-        }
-        if (this._isSkippedSymbolicLink(entry)) {
-            return false;
-        }
-        const filepath = utils.path.removeLeadingDotSegment(entry.path);
-        if (this._isSkippedByPositivePatterns(filepath, matcher)) {
-            return false;
-        }
-        return this._isSkippedByNegativePatterns(filepath, negativeRe);
-    }
-    _isSkippedByDeep(basePath, entryPath) {
-        /**
-         * Avoid unnecessary depth calculations when it doesn't matter.
-         */
-        if (this._settings.deep === Infinity) {
-            return false;
-        }
-        return this._getEntryLevel(basePath, entryPath) >= this._settings.deep;
-    }
-    _getEntryLevel(basePath, entryPath) {
-        const entryPathDepth = entryPath.split('/').length;
-        if (basePath === '') {
-            return entryPathDepth;
-        }
-        const basePathDepth = basePath.split('/').length;
-        return entryPathDepth - basePathDepth;
-    }
-    _isSkippedSymbolicLink(entry) {
-        return !this._settings.followSymbolicLinks && entry.dirent.isSymbolicLink();
-    }
-    _isSkippedByPositivePatterns(entryPath, matcher) {
-        return !this._settings.baseNameMatch && !matcher.match(entryPath);
-    }
-    _isSkippedByNegativePatterns(entryPath, patternsRe) {
-        return !utils.pattern.matchAny(entryPath, patternsRe);
-    }
-}
-exports["default"] = DeepFilter;
-
-
-/***/ }),
-
-/***/ 6328:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const utils = __nccwpck_require__(315);
-class EntryFilter {
-    constructor(_settings, _micromatchOptions) {
-        this._settings = _settings;
-        this._micromatchOptions = _micromatchOptions;
-        this.index = new Map();
-    }
-    getFilter(positive, negative) {
-        const [absoluteNegative, relativeNegative] = utils.pattern.partitionAbsoluteAndRelative(negative);
-        const patterns = {
-            positive: {
-                all: utils.pattern.convertPatternsToRe(positive, this._micromatchOptions)
-            },
-            negative: {
-                absolute: utils.pattern.convertPatternsToRe(absoluteNegative, Object.assign(Object.assign({}, this._micromatchOptions), { dot: true })),
-                relative: utils.pattern.convertPatternsToRe(relativeNegative, Object.assign(Object.assign({}, this._micromatchOptions), { dot: true }))
-            }
-        };
-        return (entry) => this._filter(entry, patterns);
-    }
-    _filter(entry, patterns) {
-        const filepath = utils.path.removeLeadingDotSegment(entry.path);
-        if (this._settings.unique && this._isDuplicateEntry(filepath)) {
-            return false;
-        }
-        if (this._onlyFileFilter(entry) || this._onlyDirectoryFilter(entry)) {
-            return false;
-        }
-        const isMatched = this._isMatchToPatternsSet(filepath, patterns, entry.dirent.isDirectory());
-        if (this._settings.unique && isMatched) {
-            this._createIndexRecord(filepath);
-        }
-        return isMatched;
-    }
-    _isDuplicateEntry(filepath) {
-        return this.index.has(filepath);
-    }
-    _createIndexRecord(filepath) {
-        this.index.set(filepath, undefined);
-    }
-    _onlyFileFilter(entry) {
-        return this._settings.onlyFiles && !entry.dirent.isFile();
-    }
-    _onlyDirectoryFilter(entry) {
-        return this._settings.onlyDirectories && !entry.dirent.isDirectory();
-    }
-    _isMatchToPatternsSet(filepath, patterns, isDirectory) {
-        const isMatched = this._isMatchToPatterns(filepath, patterns.positive.all, isDirectory);
-        if (!isMatched) {
-            return false;
-        }
-        const isMatchedByRelativeNegative = this._isMatchToPatterns(filepath, patterns.negative.relative, isDirectory);
-        if (isMatchedByRelativeNegative) {
-            return false;
-        }
-        const isMatchedByAbsoluteNegative = this._isMatchToAbsoluteNegative(filepath, patterns.negative.absolute, isDirectory);
-        if (isMatchedByAbsoluteNegative) {
-            return false;
-        }
-        return true;
-    }
-    _isMatchToAbsoluteNegative(filepath, patternsRe, isDirectory) {
-        if (patternsRe.length === 0) {
-            return false;
-        }
-        const fullpath = utils.path.makeAbsolute(this._settings.cwd, filepath);
-        return this._isMatchToPatterns(fullpath, patternsRe, isDirectory);
-    }
-    _isMatchToPatterns(filepath, patternsRe, isDirectory) {
-        if (patternsRe.length === 0) {
-            return false;
-        }
-        // Trying to match files and directories by patterns.
-        const isMatched = utils.pattern.matchAny(filepath, patternsRe);
-        // A pattern with a trailling slash can be used for directory matching.
-        // To apply such pattern, we need to add a tralling slash to the path.
-        if (!isMatched && isDirectory) {
-            return utils.pattern.matchAny(filepath + '/', patternsRe);
-        }
-        return isMatched;
-    }
-}
-exports["default"] = EntryFilter;
-
-
-/***/ }),
-
-/***/ 9538:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const utils = __nccwpck_require__(315);
-class ErrorFilter {
-    constructor(_settings) {
-        this._settings = _settings;
-    }
-    getFilter() {
-        return (error) => this._isNonFatalError(error);
-    }
-    _isNonFatalError(error) {
-        return utils.errno.isEnoentCodeError(error) || this._settings.suppressErrors;
-    }
-}
-exports["default"] = ErrorFilter;
-
-
-/***/ }),
-
-/***/ 852:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const utils = __nccwpck_require__(315);
-class Matcher {
-    constructor(_patterns, _settings, _micromatchOptions) {
-        this._patterns = _patterns;
-        this._settings = _settings;
-        this._micromatchOptions = _micromatchOptions;
-        this._storage = [];
-        this._fillStorage();
-    }
-    _fillStorage() {
-        for (const pattern of this._patterns) {
-            const segments = this._getPatternSegments(pattern);
-            const sections = this._splitSegmentsIntoSections(segments);
-            this._storage.push({
-                complete: sections.length <= 1,
-                pattern,
-                segments,
-                sections
-            });
-        }
-    }
-    _getPatternSegments(pattern) {
-        const parts = utils.pattern.getPatternParts(pattern, this._micromatchOptions);
-        return parts.map((part) => {
-            const dynamic = utils.pattern.isDynamicPattern(part, this._settings);
-            if (!dynamic) {
-                return {
-                    dynamic: false,
-                    pattern: part
-                };
-            }
-            return {
-                dynamic: true,
-                pattern: part,
-                patternRe: utils.pattern.makeRe(part, this._micromatchOptions)
-            };
-        });
-    }
-    _splitSegmentsIntoSections(segments) {
-        return utils.array.splitWhen(segments, (segment) => segment.dynamic && utils.pattern.hasGlobStar(segment.pattern));
-    }
-}
-exports["default"] = Matcher;
-
-
-/***/ }),
-
-/***/ 2923:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const matcher_1 = __nccwpck_require__(852);
-class PartialMatcher extends matcher_1.default {
-    match(filepath) {
-        const parts = filepath.split('/');
-        const levels = parts.length;
-        const patterns = this._storage.filter((info) => !info.complete || info.segments.length > levels);
-        for (const pattern of patterns) {
-            const section = pattern.sections[0];
-            /**
-             * In this case, the pattern has a globstar and we must read all directories unconditionally,
-             * but only if the level has reached the end of the first group.
-             *
-             * fixtures/{a,b}/**
-             *  ^ true/false  ^ always true
-            */
-            if (!pattern.complete && levels > section.length) {
-                return true;
-            }
-            const match = parts.every((part, index) => {
-                const segment = pattern.segments[index];
-                if (segment.dynamic && segment.patternRe.test(part)) {
-                    return true;
-                }
-                if (!segment.dynamic && segment.pattern === part) {
-                    return true;
-                }
-                return false;
-            });
-            if (match) {
-                return true;
-            }
-        }
-        return false;
-    }
-}
-exports["default"] = PartialMatcher;
-
-
-/***/ }),
-
-/***/ 7335:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const path = __nccwpck_require__(6928);
-const deep_1 = __nccwpck_require__(9668);
-const entry_1 = __nccwpck_require__(6328);
-const error_1 = __nccwpck_require__(9538);
-const entry_2 = __nccwpck_require__(745);
-class Provider {
-    constructor(_settings) {
-        this._settings = _settings;
-        this.errorFilter = new error_1.default(this._settings);
-        this.entryFilter = new entry_1.default(this._settings, this._getMicromatchOptions());
-        this.deepFilter = new deep_1.default(this._settings, this._getMicromatchOptions());
-        this.entryTransformer = new entry_2.default(this._settings);
-    }
-    _getRootDirectory(task) {
-        return path.resolve(this._settings.cwd, task.base);
-    }
-    _getReaderOptions(task) {
-        const basePath = task.base === '.' ? '' : task.base;
-        return {
-            basePath,
-            pathSegmentSeparator: '/',
-            concurrency: this._settings.concurrency,
-            deepFilter: this.deepFilter.getFilter(basePath, task.positive, task.negative),
-            entryFilter: this.entryFilter.getFilter(task.positive, task.negative),
-            errorFilter: this.errorFilter.getFilter(),
-            followSymbolicLinks: this._settings.followSymbolicLinks,
-            fs: this._settings.fs,
-            stats: this._settings.stats,
-            throwErrorOnBrokenSymbolicLink: this._settings.throwErrorOnBrokenSymbolicLink,
-            transform: this.entryTransformer.getTransformer()
-        };
-    }
-    _getMicromatchOptions() {
-        return {
-            dot: this._settings.dot,
-            matchBase: this._settings.baseNameMatch,
-            nobrace: !this._settings.braceExpansion,
-            nocase: !this._settings.caseSensitiveMatch,
-            noext: !this._settings.extglob,
-            noglobstar: !this._settings.globstar,
-            posix: true,
-            strictSlashes: false
-        };
-    }
-}
-exports["default"] = Provider;
-
-
-/***/ }),
-
-/***/ 3994:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const stream_1 = __nccwpck_require__(2203);
-const stream_2 = __nccwpck_require__(1036);
-const provider_1 = __nccwpck_require__(7335);
-class ProviderStream extends provider_1.default {
-    constructor() {
-        super(...arguments);
-        this._reader = new stream_2.default(this._settings);
-    }
-    read(task) {
-        const root = this._getRootDirectory(task);
-        const options = this._getReaderOptions(task);
-        const source = this.api(root, task, options);
-        const destination = new stream_1.Readable({ objectMode: true, read: () => { } });
-        source
-            .once('error', (error) => destination.emit('error', error))
-            .on('data', (entry) => destination.emit('data', options.transform(entry)))
-            .once('end', () => destination.emit('end'));
-        destination
-            .once('close', () => source.destroy());
-        return destination;
-    }
-    api(root, task, options) {
-        if (task.dynamic) {
-            return this._reader.dynamic(root, options);
-        }
-        return this._reader.static(task.patterns, options);
-    }
-}
-exports["default"] = ProviderStream;
-
-
-/***/ }),
-
-/***/ 3473:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const sync_1 = __nccwpck_require__(4631);
-const provider_1 = __nccwpck_require__(7335);
-class ProviderSync extends provider_1.default {
-    constructor() {
-        super(...arguments);
-        this._reader = new sync_1.default(this._settings);
-    }
-    read(task) {
-        const root = this._getRootDirectory(task);
-        const options = this._getReaderOptions(task);
-        const entries = this.api(root, task, options);
-        return entries.map(options.transform);
-    }
-    api(root, task, options) {
-        if (task.dynamic) {
-            return this._reader.dynamic(root, options);
-        }
-        return this._reader.static(task.patterns, options);
-    }
-}
-exports["default"] = ProviderSync;
-
-
-/***/ }),
-
-/***/ 745:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const utils = __nccwpck_require__(315);
-class EntryTransformer {
-    constructor(_settings) {
-        this._settings = _settings;
-    }
-    getTransformer() {
-        return (entry) => this._transform(entry);
-    }
-    _transform(entry) {
-        let filepath = entry.path;
-        if (this._settings.absolute) {
-            filepath = utils.path.makeAbsolute(this._settings.cwd, filepath);
-            filepath = utils.path.unixify(filepath);
-        }
-        if (this._settings.markDirectories && entry.dirent.isDirectory()) {
-            filepath += '/';
-        }
-        if (!this._settings.objectMode) {
-            return filepath;
-        }
-        return Object.assign(Object.assign({}, entry), { path: filepath });
-    }
-}
-exports["default"] = EntryTransformer;
-
-
-/***/ }),
-
-/***/ 2690:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const fsWalk = __nccwpck_require__(9009);
-const reader_1 = __nccwpck_require__(4927);
-const stream_1 = __nccwpck_require__(1036);
-class ReaderAsync extends reader_1.default {
-    constructor() {
-        super(...arguments);
-        this._walkAsync = fsWalk.walk;
-        this._readerStream = new stream_1.default(this._settings);
-    }
-    dynamic(root, options) {
-        return new Promise((resolve, reject) => {
-            this._walkAsync(root, options, (error, entries) => {
-                if (error === null) {
-                    resolve(entries);
-                }
-                else {
-                    reject(error);
-                }
-            });
-        });
-    }
-    async static(patterns, options) {
-        const entries = [];
-        const stream = this._readerStream.static(patterns, options);
-        // After #235, replace it with an asynchronous iterator.
-        return new Promise((resolve, reject) => {
-            stream.once('error', reject);
-            stream.on('data', (entry) => entries.push(entry));
-            stream.once('end', () => resolve(entries));
-        });
-    }
-}
-exports["default"] = ReaderAsync;
-
-
-/***/ }),
-
-/***/ 4927:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const path = __nccwpck_require__(6928);
-const fsStat = __nccwpck_require__(7597);
-const utils = __nccwpck_require__(315);
-class Reader {
-    constructor(_settings) {
-        this._settings = _settings;
-        this._fsStatSettings = new fsStat.Settings({
-            followSymbolicLink: this._settings.followSymbolicLinks,
-            fs: this._settings.fs,
-            throwErrorOnBrokenSymbolicLink: this._settings.followSymbolicLinks
-        });
-    }
-    _getFullEntryPath(filepath) {
-        return path.resolve(this._settings.cwd, filepath);
-    }
-    _makeEntry(stats, pattern) {
-        const entry = {
-            name: pattern,
-            path: pattern,
-            dirent: utils.fs.createDirentFromStats(pattern, stats)
-        };
-        if (this._settings.stats) {
-            entry.stats = stats;
-        }
-        return entry;
-    }
-    _isFatalError(error) {
-        return !utils.errno.isEnoentCodeError(error) && !this._settings.suppressErrors;
-    }
-}
-exports["default"] = Reader;
-
-
-/***/ }),
-
-/***/ 1036:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const stream_1 = __nccwpck_require__(2203);
-const fsStat = __nccwpck_require__(7597);
-const fsWalk = __nccwpck_require__(9009);
-const reader_1 = __nccwpck_require__(4927);
-class ReaderStream extends reader_1.default {
-    constructor() {
-        super(...arguments);
-        this._walkStream = fsWalk.walkStream;
-        this._stat = fsStat.stat;
-    }
-    dynamic(root, options) {
-        return this._walkStream(root, options);
-    }
-    static(patterns, options) {
-        const filepaths = patterns.map(this._getFullEntryPath, this);
-        const stream = new stream_1.PassThrough({ objectMode: true });
-        stream._write = (index, _enc, done) => {
-            return this._getEntry(filepaths[index], patterns[index], options)
-                .then((entry) => {
-                if (entry !== null && options.entryFilter(entry)) {
-                    stream.push(entry);
-                }
-                if (index === filepaths.length - 1) {
-                    stream.end();
-                }
-                done();
-            })
-                .catch(done);
-        };
-        for (let i = 0; i < filepaths.length; i++) {
-            stream.write(i);
-        }
-        return stream;
-    }
-    _getEntry(filepath, pattern, options) {
-        return this._getStat(filepath)
-            .then((stats) => this._makeEntry(stats, pattern))
-            .catch((error) => {
-            if (options.errorFilter(error)) {
-                return null;
-            }
-            throw error;
-        });
-    }
-    _getStat(filepath) {
-        return new Promise((resolve, reject) => {
-            this._stat(filepath, this._fsStatSettings, (error, stats) => {
-                return error === null ? resolve(stats) : reject(error);
-            });
-        });
-    }
-}
-exports["default"] = ReaderStream;
-
-
-/***/ }),
-
-/***/ 4631:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-const fsStat = __nccwpck_require__(7597);
-const fsWalk = __nccwpck_require__(9009);
-const reader_1 = __nccwpck_require__(4927);
-class ReaderSync extends reader_1.default {
-    constructor() {
-        super(...arguments);
-        this._walkSync = fsWalk.walkSync;
-        this._statSync = fsStat.statSync;
-    }
-    dynamic(root, options) {
-        return this._walkSync(root, options);
-    }
-    static(patterns, options) {
-        const entries = [];
-        for (const pattern of patterns) {
-            const filepath = this._getFullEntryPath(pattern);
-            const entry = this._getEntry(filepath, pattern, options);
-            if (entry === null || !options.entryFilter(entry)) {
-                continue;
-            }
-            entries.push(entry);
-        }
-        return entries;
-    }
-    _getEntry(filepath, pattern, options) {
-        try {
-            const stats = this._getStat(filepath);
-            return this._makeEntry(stats, pattern);
-        }
-        catch (error) {
-            if (options.errorFilter(error)) {
-                return null;
-            }
-            throw error;
-        }
-    }
-    _getStat(filepath) {
-        return this._statSync(filepath, this._fsStatSettings);
-    }
-}
-exports["default"] = ReaderSync;
-
-
-/***/ }),
-
-/***/ 532:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.DEFAULT_FILE_SYSTEM_ADAPTER = void 0;
-const fs = __nccwpck_require__(9896);
-const os = __nccwpck_require__(857);
-/**
- * The `os.cpus` method can return zero. We expect the number of cores to be greater than zero.
- * https://github.com/nodejs/node/blob/7faeddf23a98c53896f8b574a6e66589e8fb1eb8/lib/os.js#L106-L107
- */
-const CPU_COUNT = Math.max(os.cpus().length, 1);
-exports.DEFAULT_FILE_SYSTEM_ADAPTER = {
-    lstat: fs.lstat,
-    lstatSync: fs.lstatSync,
-    stat: fs.stat,
-    statSync: fs.statSync,
-    readdir: fs.readdir,
-    readdirSync: fs.readdirSync
-};
-class Settings {
-    constructor(_options = {}) {
-        this._options = _options;
-        this.absolute = this._getValue(this._options.absolute, false);
-        this.baseNameMatch = this._getValue(this._options.baseNameMatch, false);
-        this.braceExpansion = this._getValue(this._options.braceExpansion, true);
-        this.caseSensitiveMatch = this._getValue(this._options.caseSensitiveMatch, true);
-        this.concurrency = this._getValue(this._options.concurrency, CPU_COUNT);
-        this.cwd = this._getValue(this._options.cwd, process.cwd());
-        this.deep = this._getValue(this._options.deep, Infinity);
-        this.dot = this._getValue(this._options.dot, false);
-        this.extglob = this._getValue(this._options.extglob, true);
-        this.followSymbolicLinks = this._getValue(this._options.followSymbolicLinks, true);
-        this.fs = this._getFileSystemMethods(this._options.fs);
-        this.globstar = this._getValue(this._options.globstar, true);
-        this.ignore = this._getValue(this._options.ignore, []);
-        this.markDirectories = this._getValue(this._options.markDirectories, false);
-        this.objectMode = this._getValue(this._options.objectMode, false);
-        this.onlyDirectories = this._getValue(this._options.onlyDirectories, false);
-        this.onlyFiles = this._getValue(this._options.onlyFiles, true);
-        this.stats = this._getValue(this._options.stats, false);
-        this.suppressErrors = this._getValue(this._options.suppressErrors, false);
-        this.throwErrorOnBrokenSymbolicLink = this._getValue(this._options.throwErrorOnBrokenSymbolicLink, false);
-        this.unique = this._getValue(this._options.unique, true);
-        if (this.onlyDirectories) {
-            this.onlyFiles = false;
-        }
-        if (this.stats) {
-            this.objectMode = true;
-        }
-        // Remove the cast to the array in the next major (#404).
-        this.ignore = [].concat(this.ignore);
-    }
-    _getValue(option, value) {
-        return option === undefined ? value : option;
-    }
-    _getFileSystemMethods(methods = {}) {
-        return Object.assign(Object.assign({}, exports.DEFAULT_FILE_SYSTEM_ADAPTER), methods);
-    }
-}
-exports["default"] = Settings;
-
-
-/***/ }),
-
-/***/ 5966:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.splitWhen = exports.flatten = void 0;
-function flatten(items) {
-    return items.reduce((collection, item) => [].concat(collection, item), []);
-}
-exports.flatten = flatten;
-function splitWhen(items, predicate) {
-    const result = [[]];
-    let groupIndex = 0;
-    for (const item of items) {
-        if (predicate(item)) {
-            groupIndex++;
-            result[groupIndex] = [];
-        }
-        else {
-            result[groupIndex].push(item);
-        }
-    }
-    return result;
-}
-exports.splitWhen = splitWhen;
-
-
-/***/ }),
-
-/***/ 7747:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.isEnoentCodeError = void 0;
-function isEnoentCodeError(error) {
-    return error.code === 'ENOENT';
-}
-exports.isEnoentCodeError = isEnoentCodeError;
-
-
-/***/ }),
-
-/***/ 6040:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.createDirentFromStats = void 0;
-class DirentFromStats {
-    constructor(name, stats) {
-        this.name = name;
-        this.isBlockDevice = stats.isBlockDevice.bind(stats);
-        this.isCharacterDevice = stats.isCharacterDevice.bind(stats);
-        this.isDirectory = stats.isDirectory.bind(stats);
-        this.isFIFO = stats.isFIFO.bind(stats);
-        this.isFile = stats.isFile.bind(stats);
-        this.isSocket = stats.isSocket.bind(stats);
-        this.isSymbolicLink = stats.isSymbolicLink.bind(stats);
-    }
-}
-function createDirentFromStats(name, stats) {
-    return new DirentFromStats(name, stats);
-}
-exports.createDirentFromStats = createDirentFromStats;
-
-
-/***/ }),
-
-/***/ 315:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.string = exports.stream = exports.pattern = exports.path = exports.fs = exports.errno = exports.array = void 0;
-const array = __nccwpck_require__(5966);
-exports.array = array;
-const errno = __nccwpck_require__(7747);
-exports.errno = errno;
-const fs = __nccwpck_require__(6040);
-exports.fs = fs;
-const path = __nccwpck_require__(7940);
-exports.path = path;
-const pattern = __nccwpck_require__(9741);
-exports.pattern = pattern;
-const stream = __nccwpck_require__(2559);
-exports.stream = stream;
-const string = __nccwpck_require__(3266);
-exports.string = string;
-
-
-/***/ }),
-
-/***/ 7940:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.convertPosixPathToPattern = exports.convertWindowsPathToPattern = exports.convertPathToPattern = exports.escapePosixPath = exports.escapeWindowsPath = exports.escape = exports.removeLeadingDotSegment = exports.makeAbsolute = exports.unixify = void 0;
-const os = __nccwpck_require__(857);
-const path = __nccwpck_require__(6928);
-const IS_WINDOWS_PLATFORM = os.platform() === 'win32';
-const LEADING_DOT_SEGMENT_CHARACTERS_COUNT = 2; // ./ or .\\
-/**
- * All non-escaped special characters.
- * Posix: ()*?[]{|}, !+@ before (, ! at the beginning, \\ before non-special characters.
- * Windows: (){}[], !+@ before (, ! at the beginning.
- */
-const POSIX_UNESCAPED_GLOB_SYMBOLS_RE = /(\\?)([()*?[\]{|}]|^!|[!+@](?=\()|\\(?![!()*+?@[\]{|}]))/g;
-const WINDOWS_UNESCAPED_GLOB_SYMBOLS_RE = /(\\?)([()[\]{}]|^!|[!+@](?=\())/g;
-/**
- * The device path (\\.\ or \\?\).
- * https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats#dos-device-paths
- */
-const DOS_DEVICE_PATH_RE = /^\\\\([.?])/;
-/**
- * All backslashes except those escaping special characters.
- * Windows: !()+@{}
- * https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions
- */
-const WINDOWS_BACKSLASHES_RE = /\\(?![!()+@[\]{}])/g;
-/**
- * Designed to work only with simple paths: `dir\\file`.
- */
-function unixify(filepath) {
-    return filepath.replace(/\\/g, '/');
-}
-exports.unixify = unixify;
-function makeAbsolute(cwd, filepath) {
-    return path.resolve(cwd, filepath);
-}
-exports.makeAbsolute = makeAbsolute;
-function removeLeadingDotSegment(entry) {
-    // We do not use `startsWith` because this is 10x slower than current implementation for some cases.
-    // eslint-disable-next-line @typescript-eslint/prefer-string-starts-ends-with
-    if (entry.charAt(0) === '.') {
-        const secondCharactery = entry.charAt(1);
-        if (secondCharactery === '/' || secondCharactery === '\\') {
-            return entry.slice(LEADING_DOT_SEGMENT_CHARACTERS_COUNT);
-        }
-    }
-    return entry;
-}
-exports.removeLeadingDotSegment = removeLeadingDotSegment;
-exports.escape = IS_WINDOWS_PLATFORM ? escapeWindowsPath : escapePosixPath;
-function escapeWindowsPath(pattern) {
-    return pattern.replace(WINDOWS_UNESCAPED_GLOB_SYMBOLS_RE, '\\$2');
-}
-exports.escapeWindowsPath = escapeWindowsPath;
-function escapePosixPath(pattern) {
-    return pattern.replace(POSIX_UNESCAPED_GLOB_SYMBOLS_RE, '\\$2');
-}
-exports.escapePosixPath = escapePosixPath;
-exports.convertPathToPattern = IS_WINDOWS_PLATFORM ? convertWindowsPathToPattern : convertPosixPathToPattern;
-function convertWindowsPathToPattern(filepath) {
-    return escapeWindowsPath(filepath)
-        .replace(DOS_DEVICE_PATH_RE, '//$1')
-        .replace(WINDOWS_BACKSLASHES_RE, '/');
-}
-exports.convertWindowsPathToPattern = convertWindowsPathToPattern;
-function convertPosixPathToPattern(filepath) {
-    return escapePosixPath(filepath);
-}
-exports.convertPosixPathToPattern = convertPosixPathToPattern;
-
-
-/***/ }),
-
-/***/ 9741:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.isAbsolute = exports.partitionAbsoluteAndRelative = exports.removeDuplicateSlashes = exports.matchAny = exports.convertPatternsToRe = exports.makeRe = exports.getPatternParts = exports.expandBraceExpansion = exports.expandPatternsWithBraceExpansion = exports.isAffectDepthOfReadingPattern = exports.endsWithSlashGlobStar = exports.hasGlobStar = exports.getBaseDirectory = exports.isPatternRelatedToParentDirectory = exports.getPatternsOutsideCurrentDirectory = exports.getPatternsInsideCurrentDirectory = exports.getPositivePatterns = exports.getNegativePatterns = exports.isPositivePattern = exports.isNegativePattern = exports.convertToNegativePattern = exports.convertToPositivePattern = exports.isDynamicPattern = exports.isStaticPattern = void 0;
-const path = __nccwpck_require__(6928);
-const globParent = __nccwpck_require__(4051);
-const micromatch = __nccwpck_require__(7843);
-const GLOBSTAR = '**';
-const ESCAPE_SYMBOL = '\\';
-const COMMON_GLOB_SYMBOLS_RE = /[*?]|^!/;
-const REGEX_CHARACTER_CLASS_SYMBOLS_RE = /\[[^[]*]/;
-const REGEX_GROUP_SYMBOLS_RE = /(?:^|[^!*+?@])\([^(]*\|[^|]*\)/;
-const GLOB_EXTENSION_SYMBOLS_RE = /[!*+?@]\([^(]*\)/;
-const BRACE_EXPANSION_SEPARATORS_RE = /,|\.\./;
-/**
- * Matches a sequence of two or more consecutive slashes, excluding the first two slashes at the beginning of the string.
- * The latter is due to the presence of the device path at the beginning of the UNC path.
- */
-const DOUBLE_SLASH_RE = /(?!^)\/{2,}/g;
-function isStaticPattern(pattern, options = {}) {
-    return !isDynamicPattern(pattern, options);
-}
-exports.isStaticPattern = isStaticPattern;
-function isDynamicPattern(pattern, options = {}) {
-    /**
-     * A special case with an empty string is necessary for matching patterns that start with a forward slash.
-     * An empty string cannot be a dynamic pattern.
-     * For example, the pattern `/lib/*` will be spread into parts: '', 'lib', '*'.
-     */
-    if (pattern === '') {
-        return false;
-    }
-    /**
-     * When the `caseSensitiveMatch` option is disabled, all patterns must be marked as dynamic, because we cannot check
-     * filepath directly (without read directory).
-     */
-    if (options.caseSensitiveMatch === false || pattern.includes(ESCAPE_SYMBOL)) {
-        return true;
-    }
-    if (COMMON_GLOB_SYMBOLS_RE.test(pattern) || REGEX_CHARACTER_CLASS_SYMBOLS_RE.test(pattern) || REGEX_GROUP_SYMBOLS_RE.test(pattern)) {
-        return true;
-    }
-    if (options.extglob !== false && GLOB_EXTENSION_SYMBOLS_RE.test(pattern)) {
-        return true;
-    }
-    if (options.braceExpansion !== false && hasBraceExpansion(pattern)) {
-        return true;
-    }
-    return false;
-}
-exports.isDynamicPattern = isDynamicPattern;
-function hasBraceExpansion(pattern) {
-    const openingBraceIndex = pattern.indexOf('{');
-    if (openingBraceIndex === -1) {
-        return false;
-    }
-    const closingBraceIndex = pattern.indexOf('}', openingBraceIndex + 1);
-    if (closingBraceIndex === -1) {
-        return false;
-    }
-    const braceContent = pattern.slice(openingBraceIndex, closingBraceIndex);
-    return BRACE_EXPANSION_SEPARATORS_RE.test(braceContent);
-}
-function convertToPositivePattern(pattern) {
-    return isNegativePattern(pattern) ? pattern.slice(1) : pattern;
-}
-exports.convertToPositivePattern = convertToPositivePattern;
-function convertToNegativePattern(pattern) {
-    return '!' + pattern;
-}
-exports.convertToNegativePattern = convertToNegativePattern;
-function isNegativePattern(pattern) {
-    return pattern.startsWith('!') && pattern[1] !== '(';
-}
-exports.isNegativePattern = isNegativePattern;
-function isPositivePattern(pattern) {
-    return !isNegativePattern(pattern);
-}
-exports.isPositivePattern = isPositivePattern;
-function getNegativePatterns(patterns) {
-    return patterns.filter(isNegativePattern);
-}
-exports.getNegativePatterns = getNegativePatterns;
-function getPositivePatterns(patterns) {
-    return patterns.filter(isPositivePattern);
-}
-exports.getPositivePatterns = getPositivePatterns;
-/**
- * Returns patterns that can be applied inside the current directory.
- *
- * @example
- * // ['./*', '*', 'a/*']
- * getPatternsInsideCurrentDirectory(['./*', '*', 'a/*', '../*', './../*'])
- */
-function getPatternsInsideCurrentDirectory(patterns) {
-    return patterns.filter((pattern) => !isPatternRelatedToParentDirectory(pattern));
-}
-exports.getPatternsInsideCurrentDirectory = getPatternsInsideCurrentDirectory;
-/**
- * Returns patterns to be expanded relative to (outside) the current directory.
- *
- * @example
- * // ['../*', './../*']
- * getPatternsInsideCurrentDirectory(['./*', '*', 'a/*', '../*', './../*'])
- */
-function getPatternsOutsideCurrentDirectory(patterns) {
-    return patterns.filter(isPatternRelatedToParentDirectory);
-}
-exports.getPatternsOutsideCurrentDirectory = getPatternsOutsideCurrentDirectory;
-function isPatternRelatedToParentDirectory(pattern) {
-    return pattern.startsWith('..') || pattern.startsWith('./..');
-}
-exports.isPatternRelatedToParentDirectory = isPatternRelatedToParentDirectory;
-function getBaseDirectory(pattern) {
-    return globParent(pattern, { flipBackslashes: false });
-}
-exports.getBaseDirectory = getBaseDirectory;
-function hasGlobStar(pattern) {
-    return pattern.includes(GLOBSTAR);
-}
-exports.hasGlobStar = hasGlobStar;
-function endsWithSlashGlobStar(pattern) {
-    return pattern.endsWith('/' + GLOBSTAR);
-}
-exports.endsWithSlashGlobStar = endsWithSlashGlobStar;
-function isAffectDepthOfReadingPattern(pattern) {
-    const basename = path.basename(pattern);
-    return endsWithSlashGlobStar(pattern) || isStaticPattern(basename);
-}
-exports.isAffectDepthOfReadingPattern = isAffectDepthOfReadingPattern;
-function expandPatternsWithBraceExpansion(patterns) {
-    return patterns.reduce((collection, pattern) => {
-        return collection.concat(expandBraceExpansion(pattern));
-    }, []);
-}
-exports.expandPatternsWithBraceExpansion = expandPatternsWithBraceExpansion;
-function expandBraceExpansion(pattern) {
-    const patterns = micromatch.braces(pattern, { expand: true, nodupes: true, keepEscaping: true });
-    /**
-     * Sort the patterns by length so that the same depth patterns are processed side by side.
-     * `a/{b,}/{c,}/*` – `['a///*', 'a/b//*', 'a//c/*', 'a/b/c/*']`
-     */
-    patterns.sort((a, b) => a.length - b.length);
-    /**
-     * Micromatch can return an empty string in the case of patterns like `{a,}`.
-     */
-    return patterns.filter((pattern) => pattern !== '');
-}
-exports.expandBraceExpansion = expandBraceExpansion;
-function getPatternParts(pattern, options) {
-    let { parts } = micromatch.scan(pattern, Object.assign(Object.assign({}, options), { parts: true }));
-    /**
-     * The scan method returns an empty array in some cases.
-     * See micromatch/picomatch#58 for more details.
-     */
-    if (parts.length === 0) {
-        parts = [pattern];
-    }
-    /**
-     * The scan method does not return an empty part for the pattern with a forward slash.
-     * This is another part of micromatch/picomatch#58.
-     */
-    if (parts[0].startsWith('/')) {
-        parts[0] = parts[0].slice(1);
-        parts.unshift('');
-    }
-    return parts;
-}
-exports.getPatternParts = getPatternParts;
-function makeRe(pattern, options) {
-    return micromatch.makeRe(pattern, options);
-}
-exports.makeRe = makeRe;
-function convertPatternsToRe(patterns, options) {
-    return patterns.map((pattern) => makeRe(pattern, options));
-}
-exports.convertPatternsToRe = convertPatternsToRe;
-function matchAny(entry, patternsRe) {
-    return patternsRe.some((patternRe) => patternRe.test(entry));
-}
-exports.matchAny = matchAny;
-/**
- * This package only works with forward slashes as a path separator.
- * Because of this, we cannot use the standard `path.normalize` method, because on Windows platform it will use of backslashes.
- */
-function removeDuplicateSlashes(pattern) {
-    return pattern.replace(DOUBLE_SLASH_RE, '/');
-}
-exports.removeDuplicateSlashes = removeDuplicateSlashes;
-function partitionAbsoluteAndRelative(patterns) {
-    const absolute = [];
-    const relative = [];
-    for (const pattern of patterns) {
-        if (isAbsolute(pattern)) {
-            absolute.push(pattern);
-        }
-        else {
-            relative.push(pattern);
-        }
-    }
-    return [absolute, relative];
-}
-exports.partitionAbsoluteAndRelative = partitionAbsoluteAndRelative;
-function isAbsolute(pattern) {
-    return path.isAbsolute(pattern);
-}
-exports.isAbsolute = isAbsolute;
-
-
-/***/ }),
-
-/***/ 2559:
-/***/ ((__unused_webpack_module, exports, __nccwpck_require__) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.merge = void 0;
-const merge2 = __nccwpck_require__(8431);
-function merge(streams) {
-    const mergedStream = merge2(streams);
-    streams.forEach((stream) => {
-        stream.once('error', (error) => mergedStream.emit('error', error));
-    });
-    mergedStream.once('close', () => propagateCloseEventToSources(streams));
-    mergedStream.once('end', () => propagateCloseEventToSources(streams));
-    return mergedStream;
-}
-exports.merge = merge;
-function propagateCloseEventToSources(streams) {
-    streams.forEach((stream) => stream.emit('close'));
-}
-
-
-/***/ }),
-
-/***/ 3266:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.isEmpty = exports.isString = void 0;
-function isString(input) {
-    return typeof input === 'string';
-}
-exports.isString = isString;
-function isEmpty(input) {
-    return input === '';
-}
-exports.isEmpty = isEmpty;
-
-
-/***/ }),
-
-/***/ 335:
-/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
-
-
-
-/* eslint-disable no-var */
-
-var reusify = __nccwpck_require__(4717)
-
-function fastqueue (context, worker, concurrency) {
-  if (typeof context === 'function') {
-    concurrency = worker
-    worker = context
-    context = null
-  }
-
-  if (concurrency < 1) {
-    throw new Error('fastqueue concurrency must be greater than 1')
-  }
-
-  var cache = reusify(Task)
-  var queueHead = null
-  var queueTail = null
-  var _running = 0
-  var errorHandler = null
-
-  var self = {
-    push: push,
-    drain: noop,
-    saturated: noop,
-    pause: pause,
-    paused: false,
-    concurrency: concurrency,
-    running: running,
-    resume: resume,
-    idle: idle,
-    length: length,
-    getQueue: getQueue,
-    unshift: unshift,
-    empty: noop,
-    kill: kill,
-    killAndDrain: killAndDrain,
-    error: error
-  }
-
-  return self
-
-  function running () {
-    return _running
-  }
-
-  function pause () {
-    self.paused = true
-  }
-
-  function length () {
-    var current = queueHead
-    var counter = 0
-
-    while (current) {
-      current = current.next
-      counter++
-    }
-
-    return counter
-  }
-
-  function getQueue () {
-    var current = queueHead
-    var tasks = []
-
-    while (current) {
-      tasks.push(current.value)
-      current = current.next
-    }
-
-    return tasks
-  }
-
-  function resume () {
-    if (!self.paused) return
-    self.paused = false
-    for (var i = 0; i < self.concurrency; i++) {
-      _running++
-      release()
-    }
-  }
-
-  function idle () {
-    return _running === 0 && self.length() === 0
-  }
-
-  function push (value, done) {
-    var current = cache.get()
-
-    current.context = context
-    current.release = release
-    current.value = value
-    current.callback = done || noop
-    current.errorHandler = errorHandler
-
-    if (_running === self.concurrency || self.paused) {
-      if (queueTail) {
-        queueTail.next = current
-        queueTail = current
-      } else {
-        queueHead = current
-        queueTail = current
-        self.saturated()
-      }
-    } else {
-      _running++
-      worker.call(context, current.value, current.worked)
-    }
-  }
-
-  function unshift (value, done) {
-    var current = cache.get()
-
-    current.context = context
-    current.release = release
-    current.value = value
-    current.callback = done || noop
-
-    if (_running === self.concurrency || self.paused) {
-      if (queueHead) {
-        current.next = queueHead
-        queueHead = current
-      } else {
-        queueHead = current
-        queueTail = current
-        self.saturated()
-      }
-    } else {
-      _running++
-      worker.call(context, current.value, current.worked)
-    }
-  }
-
-  function release (holder) {
-    if (holder) {
-      cache.release(holder)
-    }
-    var next = queueHead
-    if (next) {
-      if (!self.paused) {
-        if (queueTail === queueHead) {
-          queueTail = null
-        }
-        queueHead = next.next
-        next.next = null
-        worker.call(context, next.value, next.worked)
-        if (queueTail === null) {
-          self.empty()
-        }
-      } else {
-        _running--
-      }
-    } else if (--_running === 0) {
-      self.drain()
-    }
-  }
-
-  function kill () {
-    queueHead = null
-    queueTail = null
-    self.drain = noop
-  }
-
-  function killAndDrain () {
-    queueHead = null
-    queueTail = null
-    self.drain()
-    self.drain = noop
-  }
-
-  function error (handler) {
-    errorHandler = handler
-  }
-}
-
-function noop () {}
-
-function Task () {
-  this.value = null
-  this.callback = noop
-  this.next = null
-  this.release = noop
-  this.context = null
-  this.errorHandler = null
-
-  var self = this
-
-  this.worked = function worked (err, result) {
-    var callback = self.callback
-    var errorHandler = self.errorHandler
-    var val = self.value
-    self.value = null
-    self.callback = noop
-    if (self.errorHandler) {
-      errorHandler(err, val)
-    }
-    callback.call(self.context, err, result)
-    self.release(self)
-  }
-}
-
-function queueAsPromised (context, worker, concurrency) {
-  if (typeof context === 'function') {
-    concurrency = worker
-    worker = context
-    context = null
-  }
-
-  function asyncWrapper (arg, cb) {
-    worker.call(this, arg)
-      .then(function (res) {
-        cb(null, res)
-      }, cb)
-  }
-
-  var queue = fastqueue(context, asyncWrapper, concurrency)
-
-  var pushCb = queue.push
-  var unshiftCb = queue.unshift
-
-  queue.push = push
-  queue.unshift = unshift
-  queue.drained = drained
-
-  return queue
-
-  function push (value) {
-    var p = new Promise(function (resolve, reject) {
-      pushCb(value, function (err, result) {
-        if (err) {
-          reject(err)
-          return
-        }
-        resolve(result)
-      })
-    })
-
-    // Let's fork the promise chain to
-    // make the error bubble up to the user but
-    // not lead to a unhandledRejection
-    p.catch(noop)
-
-    return p
-  }
-
-  function unshift (value) {
-    var p = new Promise(function (resolve, reject) {
-      unshiftCb(value, function (err, result) {
-        if (err) {
-          reject(err)
-          return
-        }
-        resolve(result)
-      })
-    })
-
-    // Let's fork the promise chain to
-    // make the error bubble up to the user but
-    // not lead to a unhandledRejection
-    p.catch(noop)
-
-    return p
-  }
-
-  function drained () {
-    if (queue.idle()) {
-      return new Promise(function (resolve) {
-        resolve()
-      })
-    }
-
-    var previousDrain = queue.drain
-
-    var p = new Promise(function (resolve) {
-      queue.drain = function () {
-        previousDrain()
-        resolve()
-      }
-    })
-
-    return p
-  }
-}
-
-module.exports = fastqueue
-module.exports.promise = queueAsPromised
-
-
-/***/ }),
-
 /***/ 706:
 /***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
 
@@ -4600,239 +2033,6 @@ module.exports = fill;
 
 /***/ }),
 
-/***/ 4051:
-/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
-
-
-
-var isGlob = __nccwpck_require__(7502);
-var pathPosixDirname = (__nccwpck_require__(6928).posix).dirname;
-var isWin32 = (__nccwpck_require__(857).platform)() === 'win32';
-
-var slash = '/';
-var backslash = /\\/g;
-var enclosure = /[\{\[].*[\}\]]$/;
-var globby = /(^|[^\\])([\{\[]|\([^\)]+$)/;
-var escaped = /\\([\!\*\?\|\[\]\(\)\{\}])/g;
-
-/**
- * @param {string} str
- * @param {Object} opts
- * @param {boolean} [opts.flipBackslashes=true]
- * @returns {string}
- */
-module.exports = function globParent(str, opts) {
-  var options = Object.assign({ flipBackslashes: true }, opts);
-
-  // flip windows path separators
-  if (options.flipBackslashes && isWin32 && str.indexOf(slash) < 0) {
-    str = str.replace(backslash, slash);
-  }
-
-  // special case for strings ending in enclosure containing path separator
-  if (enclosure.test(str)) {
-    str += slash;
-  }
-
-  // preserves full path in case of trailing path separator
-  str += 'a';
-
-  // remove path parts that are globby
-  do {
-    str = pathPosixDirname(str);
-  } while (isGlob(str) || globby.test(str));
-
-  // remove escape chars and return result
-  return str.replace(escaped, '$1');
-};
-
-
-/***/ }),
-
-/***/ 161:
-/***/ ((module) => {
-
-/*!
- * is-extglob <https://github.com/jonschlinkert/is-extglob>
- *
- * Copyright (c) 2014-2016, Jon Schlinkert.
- * Licensed under the MIT License.
- */
-
-module.exports = function isExtglob(str) {
-  if (typeof str !== 'string' || str === '') {
-    return false;
-  }
-
-  var match;
-  while ((match = /(\\).|([@?!+*]\(.*\))/g.exec(str))) {
-    if (match[2]) return true;
-    str = str.slice(match.index + match[0].length);
-  }
-
-  return false;
-};
-
-
-/***/ }),
-
-/***/ 7502:
-/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
-
-/*!
- * is-glob <https://github.com/jonschlinkert/is-glob>
- *
- * Copyright (c) 2014-2017, Jon Schlinkert.
- * Released under the MIT License.
- */
-
-var isExtglob = __nccwpck_require__(161);
-var chars = { '{': '}', '(': ')', '[': ']'};
-var strictCheck = function(str) {
-  if (str[0] === '!') {
-    return true;
-  }
-  var index = 0;
-  var pipeIndex = -2;
-  var closeSquareIndex = -2;
-  var closeCurlyIndex = -2;
-  var closeParenIndex = -2;
-  var backSlashIndex = -2;
-  while (index < str.length) {
-    if (str[index] === '*') {
-      return true;
-    }
-
-    if (str[index + 1] === '?' && /[\].+)]/.test(str[index])) {
-      return true;
-    }
-
-    if (closeSquareIndex !== -1 && str[index] === '[' && str[index + 1] !== ']') {
-      if (closeSquareIndex < index) {
-        closeSquareIndex = str.indexOf(']', index);
-      }
-      if (closeSquareIndex > index) {
-        if (backSlashIndex === -1 || backSlashIndex > closeSquareIndex) {
-          return true;
-        }
-        backSlashIndex = str.indexOf('\\', index);
-        if (backSlashIndex === -1 || backSlashIndex > closeSquareIndex) {
-          return true;
-        }
-      }
-    }
-
-    if (closeCurlyIndex !== -1 && str[index] === '{' && str[index + 1] !== '}') {
-      closeCurlyIndex = str.indexOf('}', index);
-      if (closeCurlyIndex > index) {
-        backSlashIndex = str.indexOf('\\', index);
-        if (backSlashIndex === -1 || backSlashIndex > closeCurlyIndex) {
-          return true;
-        }
-      }
-    }
-
-    if (closeParenIndex !== -1 && str[index] === '(' && str[index + 1] === '?' && /[:!=]/.test(str[index + 2]) && str[index + 3] !== ')') {
-      closeParenIndex = str.indexOf(')', index);
-      if (closeParenIndex > index) {
-        backSlashIndex = str.indexOf('\\', index);
-        if (backSlashIndex === -1 || backSlashIndex > closeParenIndex) {
-          return true;
-        }
-      }
-    }
-
-    if (pipeIndex !== -1 && str[index] === '(' && str[index + 1] !== '|') {
-      if (pipeIndex < index) {
-        pipeIndex = str.indexOf('|', index);
-      }
-      if (pipeIndex !== -1 && str[pipeIndex + 1] !== ')') {
-        closeParenIndex = str.indexOf(')', pipeIndex);
-        if (closeParenIndex > pipeIndex) {
-          backSlashIndex = str.indexOf('\\', pipeIndex);
-          if (backSlashIndex === -1 || backSlashIndex > closeParenIndex) {
-            return true;
-          }
-        }
-      }
-    }
-
-    if (str[index] === '\\') {
-      var open = str[index + 1];
-      index += 2;
-      var close = chars[open];
-
-      if (close) {
-        var n = str.indexOf(close, index);
-        if (n !== -1) {
-          index = n + 1;
-        }
-      }
-
-      if (str[index] === '!') {
-        return true;
-      }
-    } else {
-      index++;
-    }
-  }
-  return false;
-};
-
-var relaxedCheck = function(str) {
-  if (str[0] === '!') {
-    return true;
-  }
-  var index = 0;
-  while (index < str.length) {
-    if (/[*?{}()[\]]/.test(str[index])) {
-      return true;
-    }
-
-    if (str[index] === '\\') {
-      var open = str[index + 1];
-      index += 2;
-      var close = chars[open];
-
-      if (close) {
-        var n = str.indexOf(close, index);
-        if (n !== -1) {
-          index = n + 1;
-        }
-      }
-
-      if (str[index] === '!') {
-        return true;
-      }
-    } else {
-      index++;
-    }
-  }
-  return false;
-};
-
-module.exports = function isGlob(str, options) {
-  if (typeof str !== 'string' || str === '') {
-    return false;
-  }
-
-  if (isExtglob(str)) {
-    return true;
-  }
-
-  var check = strictCheck;
-
-  // optionally relax check
-  if (options && options.strict === false) {
-    check = relaxedCheck;
-  }
-
-  return check(str);
-};
-
-
-/***/ }),
-
 /***/ 6408:
 /***/ ((module) => {
 
@@ -4854,157 +2054,6 @@ module.exports = function(num) {
   }
   return false;
 };
-
-
-/***/ }),
-
-/***/ 8431:
-/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
-
-
-/*
- * merge2
- * https://github.com/teambition/merge2
- *
- * Copyright (c) 2014-2020 Teambition
- * Licensed under the MIT license.
- */
-const Stream = __nccwpck_require__(2203)
-const PassThrough = Stream.PassThrough
-const slice = Array.prototype.slice
-
-module.exports = merge2
-
-function merge2 () {
-  const streamsQueue = []
-  const args = slice.call(arguments)
-  let merging = false
-  let options = args[args.length - 1]
-
-  if (options && !Array.isArray(options) && options.pipe == null) {
-    args.pop()
-  } else {
-    options = {}
-  }
-
-  const doEnd = options.end !== false
-  const doPipeError = options.pipeError === true
-  if (options.objectMode == null) {
-    options.objectMode = true
-  }
-  if (options.highWaterMark == null) {
-    options.highWaterMark = 64 * 1024
-  }
-  const mergedStream = PassThrough(options)
-
-  function addStream () {
-    for (let i = 0, len = arguments.length; i < len; i++) {
-      streamsQueue.push(pauseStreams(arguments[i], options))
-    }
-    mergeStream()
-    return this
-  }
-
-  function mergeStream () {
-    if (merging) {
-      return
-    }
-    merging = true
-
-    let streams = streamsQueue.shift()
-    if (!streams) {
-      process.nextTick(endStream)
-      return
-    }
-    if (!Array.isArray(streams)) {
-      streams = [streams]
-    }
-
-    let pipesCount = streams.length + 1
-
-    function next () {
-      if (--pipesCount > 0) {
-        return
-      }
-      merging = false
-      mergeStream()
-    }
-
-    function pipe (stream) {
-      function onend () {
-        stream.removeListener('merge2UnpipeEnd', onend)
-        stream.removeListener('end', onend)
-        if (doPipeError) {
-          stream.removeListener('error', onerror)
-        }
-        next()
-      }
-      function onerror (err) {
-        mergedStream.emit('error', err)
-      }
-      // skip ended stream
-      if (stream._readableState.endEmitted) {
-        return next()
-      }
-
-      stream.on('merge2UnpipeEnd', onend)
-      stream.on('end', onend)
-
-      if (doPipeError) {
-        stream.on('error', onerror)
-      }
-
-      stream.pipe(mergedStream, { end: false })
-      // compatible for old stream
-      stream.resume()
-    }
-
-    for (let i = 0; i < streams.length; i++) {
-      pipe(streams[i])
-    }
-
-    next()
-  }
-
-  function endStream () {
-    merging = false
-    // emit 'queueDrain' when all streams merged.
-    mergedStream.emit('queueDrain')
-    if (doEnd) {
-      mergedStream.end()
-    }
-  }
-
-  mergedStream.setMaxListeners(0)
-  mergedStream.add = addStream
-  mergedStream.on('unpipe', function (stream) {
-    stream.emit('merge2UnpipeEnd')
-  })
-
-  if (args.length) {
-    addStream.apply(null, args)
-  }
-  return mergedStream
-}
-
-// check and pause streams for pipe.
-function pauseStreams (streams, options) {
-  if (!Array.isArray(streams)) {
-    // Backwards-compat with old-style streams
-    if (!streams._readableState && streams.pipe) {
-      streams = streams.pipe(PassThrough(options))
-    }
-    if (!streams._readableState || !streams.pause || !streams.pipe) {
-      throw new Error('Only readable stream can be merged.')
-    }
-    streams.pause()
-  } else {
-    for (let i = 0, len = streams.length; i < len; i++) {
-      streams[i] = pauseStreams(streams[i], options)
-    }
-  }
-  return streams
-}
 
 
 /***/ }),
@@ -7904,120 +4953,6 @@ exports.wrapOutput = (input, state = {}, options = {}) => {
   }
   return output;
 };
-
-
-/***/ }),
-
-/***/ 7637:
-/***/ ((module) => {
-
-/*! queue-microtask. MIT License. Feross Aboukhadijeh <https://feross.org/opensource> */
-let promise
-
-module.exports = typeof queueMicrotask === 'function'
-  ? queueMicrotask.bind(typeof window !== 'undefined' ? window : global)
-  // reuse resolved promise, and allocate it lazily
-  : cb => (promise || (promise = Promise.resolve()))
-    .then(cb)
-    .catch(err => setTimeout(() => { throw err }, 0))
-
-
-/***/ }),
-
-/***/ 4717:
-/***/ ((module) => {
-
-
-
-function reusify (Constructor) {
-  var head = new Constructor()
-  var tail = head
-
-  function get () {
-    var current = head
-
-    if (current.next) {
-      head = current.next
-    } else {
-      head = new Constructor()
-      tail = head
-    }
-
-    current.next = null
-
-    return current
-  }
-
-  function release (obj) {
-    tail.next = obj
-    tail = obj
-  }
-
-  return {
-    get: get,
-    release: release
-  }
-}
-
-module.exports = reusify
-
-
-/***/ }),
-
-/***/ 5762:
-/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
-
-/*! run-parallel. MIT License. Feross Aboukhadijeh <https://feross.org/opensource> */
-module.exports = runParallel
-
-const queueMicrotask = __nccwpck_require__(7637)
-
-function runParallel (tasks, cb) {
-  let results, pending, keys
-  let isSync = true
-
-  if (Array.isArray(tasks)) {
-    results = []
-    pending = tasks.length
-  } else {
-    keys = Object.keys(tasks)
-    results = {}
-    pending = keys.length
-  }
-
-  function done (err) {
-    function end () {
-      if (cb) cb(err, results)
-      cb = null
-    }
-    if (isSync) queueMicrotask(end)
-    else end()
-  }
-
-  function each (i, err, result) {
-    results[i] = result
-    if (--pending === 0 || err) {
-      done(err)
-    }
-  }
-
-  if (!pending) {
-    // empty
-    done(null)
-  } else if (keys) {
-    // object
-    keys.forEach(function (key) {
-      tasks[key](function (err, result) { each(key, err, result) })
-    })
-  } else {
-    // array
-    tasks.forEach(function (task, i) {
-      task(function (err, result) { each(i, err, result) })
-    })
-  }
-
-  isSync = false
-}
 
 
 /***/ }),
@@ -36320,7 +33255,9 @@ module.exports = {
 
 // EXPORTS
 __nccwpck_require__.d(__webpack_exports__, {
-  Z9: () => (/* binding */ loadConfig)
+  hK: () => (/* binding */ REPOSITORY_NAME_FORMAT),
+  Z9: () => (/* binding */ loadConfig),
+  $M: () => (/* binding */ parseRepositoryName)
 });
 
 // UNUSED EXPORTS: MergeMode, MergeStrategy, branchConfigSchema, commitConfigSchema, configSchema, deleteFileConfigSchema, fileConfigSchema, mergeConfigSchema, patternConfigSchema, pullRequestConfigSchema, settingsConfigSchema, templateConfigSchema
@@ -49610,9 +46547,19 @@ const settingsConfigSchema = object({
     pull_request: pullRequestConfigSchema,
 })
     .partial();
+// An empty `to` or one ending with "/" is valid for a directory and is checked
+// per file once directories are expanded; an absolute path is never valid.
+const fromPathSchema = schemas_string()
+    .refine((p) => !external_node_path_.isAbsolute(p), { message: 'must be a path relative to the workspace, not an absolute path' });
+const toPathSchema = schemas_string().refine((p) => !external_node_path_.posix.isAbsolute(p), {
+    message: 'must be a path relative to the root of the target repository, not an absolute path',
+});
+const filePathSchema = schemas_string().refine((p) => !external_node_path_.isAbsolute(p) && !external_node_path_.posix.isAbsolute(p), {
+    message: 'must be a relative path, not an absolute path',
+});
 const fileConfigSchema = object({
-    from: schemas_string(),
-    to: schemas_string(),
+    from: fromPathSchema,
+    to: toPathSchema,
     exclude: array(schemas_string()).optional(),
 });
 const deleteFileConfigSchema = object({
@@ -49620,10 +46567,27 @@ const deleteFileConfigSchema = object({
     type: schemas_enum(['file', 'directory']),
 });
 const templateConfigSchema = record(schemas_string(), any());
+const REPOSITORY_NAME_FORMAT = '"owner/repo" or "owner/repo@branch"';
+/**
+ * Splits `owner/repo` or `owner/repo@branch` (the branch may contain `/`).
+ * Returns undefined for any other shape, such as extra path segments, a
+ * second `@` or an empty part.
+ */
+const parseRepositoryName = (name) => {
+    const [fullName = '', branch, ...restOfName] = name.split('@');
+    const [owner, repo, ...extraSegments] = fullName.split('/');
+    if (!owner || !repo || extraSegments.length > 0 || restOfName.length > 0 || branch === '') {
+        return undefined;
+    }
+    return { owner, repo, branch };
+};
+const repositoryNameSchema = schemas_string().refine((name) => parseRepositoryName(name) !== undefined, {
+    error: (issue) => `must be in the ${REPOSITORY_NAME_FORMAT} format, not "${String(issue.input)}"`,
+});
 const patternConfigSchema = object({
-    files: array(union([schemas_string(), fileConfigSchema])),
+    files: array(union([filePathSchema, fileConfigSchema])),
     delete_files: array(union([schemas_string(), deleteFileConfigSchema])).optional(),
-    repositories: array(schemas_string()),
+    repositories: array(repositoryNameSchema),
     commit: commitConfigSchema.optional(),
     branch: branchConfigSchema.optional(),
     pull_request: pullRequestConfigSchema.optional(),
@@ -49634,28 +46598,37 @@ const configSchema = object({
     patterns: array(patternConfigSchema),
 });
 // Loader
-const loadConfig = async (filepath) => {
-    const raw = await (async () => {
+const isNotFound = (e) => e instanceof Error && e.code === 'ENOENT';
+/** The same path with the other YAML extension, or undefined when it has neither. */
+const alternativePath = (filepath) => {
+    const parts = external_node_path_.parse(filepath);
+    const ext = { '.yml': '.yaml', '.yaml': '.yml' }[parts.ext];
+    return ext === undefined ? undefined : external_node_path_.join(parts.dir, parts.name + ext);
+};
+// Only a missing file falls back to the other extension: any other error is
+// about the configured file, and the fallback's ENOENT would hide it.
+const readConfigFile = async (filepath) => {
+    try {
+        return await promises_.readFile(filepath, 'utf8');
+    }
+    catch (e) {
+        const alternative = alternativePath(filepath);
+        if (!isNotFound(e) || alternative === undefined) {
+            throw e;
+        }
         try {
-            return await promises_.readFile(filepath, 'utf8');
+            return await promises_.readFile(alternative, 'utf8');
         }
-        catch (e) {
-            // Try loading alternative extensions.
-            const parts = external_node_path_.parse(filepath);
-            let ext = '';
-            switch (parts.ext) {
-                case '.yml':
-                    ext = '.yaml';
-                    break;
-                case '.yaml':
-                    ext = '.yml';
-                    break;
-                default:
-                    throw e;
+        catch (e2) {
+            if (isNotFound(e2)) {
+                throw new Error(`file not found (also tried ${alternative})`);
             }
-            return await promises_.readFile(external_node_path_.join(parts.dir, parts.name + ext), 'utf8');
+            throw e2;
         }
-    })();
+    }
+};
+const loadConfig = async (filepath) => {
+    const raw = await readConfigFile(filepath);
     const yaml = dist/* parse */.qg(raw);
     const result = configSchema.safeParse(yaml);
     if (!result.success) {
@@ -49860,10 +46833,14 @@ __nccwpck_require__.d(__webpack_exports__, {
 
 // UNUSED EXPORTS: createGitHubRepository
 
+// EXTERNAL MODULE: external "node:buffer"
+var external_node_buffer_ = __nccwpck_require__(4573);
 // EXTERNAL MODULE: ./node_modules/.pnpm/@actions+core@3.0.1/node_modules/@actions/core/lib/core.js + 17 modules
 var core = __nccwpck_require__(6352);
 // EXTERNAL MODULE: ./src/errors.ts
 var errors = __nccwpck_require__(1967);
+// EXTERNAL MODULE: ./src/config.ts + 70 modules
+var config = __nccwpck_require__(1968);
 // EXTERNAL MODULE: external "fs"
 var external_fs_ = __nccwpck_require__(9896);
 // EXTERNAL MODULE: external "os"
@@ -54822,9 +51799,20 @@ const hasTlsFailure = (e) => (0,errors/* chainOf */.dR)(e).some((cause) => {
     const code = cause?.code;
     return typeof code === 'string' && TLS_FAILURE_CODE.test(code);
 });
+// fetch reports a failed connection as `TypeError: fetch failed` with the
+// network error as its cause. A TypeError without a cause was raised while
+// building the request, such as for a URL with credentials or an invalid
+// header value.
+const hasBuildFailure = (e) => {
+    const thrown = e.cause;
+    return thrown instanceof TypeError && thrown.cause === undefined;
+};
 // A dropped connection is reported as a 500 without any response, and so are
-// a URL that does not parse and a failed TLS handshake, which no retry fixes.
-const isTransient = (e) => e.response !== undefined ? e.status >= 500 : e.status === 500 && URL.canParse(e.request.url) && !hasTlsFailure(e);
+// a request that cannot be built, a URL that does not parse and a failed TLS
+// handshake, which no retry fixes.
+const isTransient = (e) => e.response !== undefined
+    ? e.status >= 500
+    : e.status === 500 && URL.canParse(e.request.url) && !hasBuildFailure(e) && !hasTlsFailure(e);
 // When the connection drops while a JSON body is read, @octokit/request
 // resolves with the body as a string, `""` for none, instead of failing.
 const isCutShort = (response) => response.status !== 204 &&
@@ -54832,16 +51820,18 @@ const isCutShort = (response) => response.status !== 204 &&
     /^application\/(scim\+)?json\b/i.test(header(response, 'content-type') ?? '') &&
     typeof response.data === 'string';
 // A 2xx status line means GitHub already ran the mutation, and a merge sent
-// again fails on the merged pull request; a cut short REST write is sent again
-// since its caller reads the response, which is lost.
+// again fails on the merged pull request, so the mutation resolves; a cut
+// short REST write is sent again since its caller reads the response, which
+// is lost.
 const isGraphqlMutation = (options) => typeof options.query === 'string' && /^\s*mutation\b/.test(options.query);
 const formatTime = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /**
  * Creates an Octokit whose requests are retried after a dropped connection or
  * a 5xx response, and wait out primary and secondary rate limits. A request
- * that runs out of retries fails with the error, or resolves to the response,
- * it would have without them. Requests are not spaced out in advance.
+ * that runs out of retries fails with the error it would have without them,
+ * or, when its response is still cut short, with an error that names the
+ * request. Requests are not spaced out in advance.
  */
 const createOctokit = ({ token, baseUrl, fetch, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), }) => {
     const octokit = getOctokit(token, { baseUrl, ...(fetch !== undefined ? { request: { fetch } } : {}) });
@@ -54880,10 +51870,13 @@ const createOctokit = ({ token, baseUrl, fetch, sleep = (ms) => new Promise((res
             try {
                 const response = await request(options);
                 const { url } = octokit.request.endpoint.parse(options);
-                if (isCutShort(response) &&
-                    !isGraphqlMutation(options) &&
-                    (await waitTransient('got a response cut short', options.method, url))) {
-                    continue;
+                if (isCutShort(response) && !isGraphqlMutation(options)) {
+                    if (await waitTransient('got a response cut short', options.method, url)) {
+                        continue;
+                    }
+                    // Its data is the body as a string, which a caller reading fields
+                    // from it would take for missing fields and fail on later.
+                    throw new Error(`${options.method} ${(0,errors/* requestPath */.Zq)(url)} got a response cut short, and its ${TRANSIENT_RETRIES} retries are used up.`);
                 }
                 const limit = (0,errors/* requestPath */.Zq)(url).endsWith('/graphql') ? graphqlRateLimitOf(response) : null;
                 if (limit === null || !(await waitOut(limit, options.method, url))) {
@@ -54918,15 +51911,9 @@ var signing = __nccwpck_require__(1691);
 
 
 
+
+
 const removeAtMark = (input) => input.replace(/^@/, '');
-const parseRepositoryName = (name) => {
-    const [fullName = '', branch] = name.split('@');
-    const [owner, repo] = fullName.split('/');
-    if (!owner || !repo) {
-        throw new Error(`Repository name must be in the "owner/repo" format. ("${name}" is an invalid format)`);
-    }
-    return [owner, repo, branch];
-};
 var MergeResult;
 (function (MergeResult) {
     MergeResult["Unmergeable"] = "The pull request cannot currently be merged.";
@@ -54936,8 +51923,17 @@ var MergeResult;
 })(MergeResult || (MergeResult = {}));
 /** The SHA of Git's empty tree, the tree of a commit that has no files. */
 const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-const createGitHubRepository = async ({ octokit, name, }) => {
-    const [owner, repoName, baseBranch] = parseRepositoryName(name);
+/**
+ * The waits, in milliseconds, before each new read of a pull request whose
+ * merge state GitHub has not computed yet.
+ */
+const MERGE_STATE_WAITS = [1000, 2000, 3000, 4000, 5000];
+const createGitHubRepository = async ({ octokit, name, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), }) => {
+    const parsed = (0,config/* parseRepositoryName */.$M)(name);
+    if (parsed === undefined) {
+        throw new Error(`Repository name must be in the ${config/* REPOSITORY_NAME_FORMAT */.hK} format. ("${name}" is an invalid format)`);
+    }
+    const { owner, repo: repoName, branch: baseBranch } = parsed;
     const defaults = {
         owner,
         repo: repoName,
@@ -54947,17 +51943,86 @@ const createGitHubRepository = async ({ octokit, name, }) => {
     // GitHub answers 404 to a listing of the empty tree, though it exists, and
     // also to a repository the token cannot read. So a 404 counts as an empty
     // listing only when the SHA is the empty tree or a commit of it.
-    const listTree = async (sha) => {
+    const listTree = async (sha, recursive) => {
         try {
-            const { data } = await octokit.rest.git.getTree({ ...defaults, recursive: 'true', tree_sha: sha });
-            return { truncated: data.truncated, tree: data.tree };
+            const { data } = await octokit.rest.git.getTree({
+                ...defaults,
+                ...(recursive ? { recursive: 'true' } : {}),
+                tree_sha: sha,
+            });
+            return {
+                truncated: data.truncated,
+                entries: data.tree.flatMap(({ path, mode, type, sha }) => path !== undefined && mode !== undefined && type !== undefined && sha !== undefined
+                    ? [{ path, mode, type, sha }]
+                    : []),
+            };
         }
         catch (e) {
             if ((0,errors/* isHttpError */.d)(e) && e.status === 404 && (await isEmptyTree(sha))) {
-                return { truncated: false, tree: [] };
+                return { truncated: false, entries: [] };
             }
             throw e;
         }
+    };
+    // The files (blobs and submodules) that differ between two listings, by path.
+    const diffFiles = (before, after, prefix) => {
+        const files = (entries) => new Map(entries.filter((e) => e.type !== 'tree').map((e) => [e.path, `${e.type} ${e.mode} ${e.sha}`]));
+        const a = files(before);
+        const b = files(after);
+        const diff = [];
+        for (const [path, entry] of a) {
+            const other = b.get(path);
+            if (other === undefined) {
+                diff.push({ status: 'removed', filename: `${prefix}${path}` });
+            }
+            else if (other !== entry) {
+                diff.push({ status: 'modified', filename: `${prefix}${path}` });
+            }
+        }
+        for (const path of b.keys()) {
+            if (!a.has(path)) {
+                diff.push({ status: 'added', filename: `${prefix}${path}` });
+            }
+        }
+        return diff;
+    };
+    // Lists the files that differ between two trees one level at a time (tree
+    // or commit SHAs, null for none), descending only into subtrees whose SHAs
+    // differ. Rejects when GitHub cuts short even the listing of one level.
+    const descendTrees = async (base, head, prefix) => {
+        const level = async (sha) => {
+            if (sha === null) {
+                return [];
+            }
+            const tree = await listTree(sha, false);
+            if (tree.truncated) {
+                throw new Error(`GitHub cut short the listing of the tree ${sha}.`);
+            }
+            return tree.entries;
+        };
+        const subtrees = (entries) => new Map(entries.filter((e) => e.type === 'tree').map((e) => [e.path, e.sha]));
+        const before = await level(base);
+        const after = await level(head);
+        const diff = diffFiles(before, after, prefix);
+        const a = subtrees(before);
+        const b = subtrees(after);
+        for (const path of new Set([...a.keys(), ...b.keys()])) {
+            if (a.get(path) !== b.get(path)) {
+                diff.push(...(await descendTrees(a.get(path) ?? null, b.get(path) ?? null, `${prefix}${path}/`)));
+            }
+        }
+        return diff;
+    };
+    // Two recursive listings cost two requests however many directories
+    // changed; only when GitHub cuts one short (past 100,000 entries or 7 MB)
+    // are the trees listed level by level instead.
+    const diffTrees = async (base, head) => {
+        const before = await listTree(base, true);
+        const after = await listTree(head, true);
+        if (before.truncated || after.truncated) {
+            return descendTrees(base, head, '');
+        }
+        return diffFiles(before.entries, after.entries, '');
     };
     const { data: repo } = await octokit.rest.repos.get(defaults);
     const targetBranch = baseBranch ?? repo.default_branch;
@@ -54977,6 +52042,8 @@ const createGitHubRepository = async ({ octokit, name, }) => {
                 headRefName
                 autoMergeRequest {
                   mergeMethod
+                  commitHeadline
+                  commitBody
                 }
               }
             }
@@ -54986,6 +52053,21 @@ const createGitHubRepository = async ({ octokit, name, }) => {
             number,
         });
         return pr;
+    };
+    // GitHub computes the merge state in the background and answers UNKNOWN
+    // right after the pull request or its branch changes. Deciding on UNKNOWN
+    // would keep `auto` for a pull request that can be merged at once, and
+    // GitHub refuses auto-merge for it.
+    const getSettledGraphPullRequest = async (number, mode) => {
+        let gpr = await getGraphPullRequest(number);
+        for (const ms of MERGE_STATE_WAITS) {
+            const decided = gpr.merged || gpr.isInMergeQueue || (gpr.isMergeQueueEnabled && mode !== 'admin');
+            if (decided || gpr.mergeStateStatus !== 'UNKNOWN')
+                break;
+            await sleep(ms);
+            gpr = await getGraphPullRequest(number);
+        }
+        return gpr;
     };
     const coerceMergeMode = (mode, gpr) => {
         // Must use auto for merge queue, unless bypassing
@@ -54997,6 +52079,21 @@ const createGitHubRepository = async ({ octokit, name, }) => {
             return 'immediate';
         // Fall back to request
         return mode;
+    };
+    // The request layer sends a mutation again after a 5xx response or a
+    // dropped connection, and when GitHub had applied it, the second one fails
+    // on its effect: a merge with "Pull Request is not mergeable". The pull
+    // request is read again rather than the message matched.
+    const mutateUnlessApplied = async (number, mutate, applied) => {
+        try {
+            await mutate();
+        }
+        catch (e) {
+            const gpr = await getGraphPullRequest(number).catch(() => null);
+            if (gpr === null || !applied(gpr)) {
+                throw e;
+            }
+        }
     };
     const disablePullRequestAutoMerge = async (id) => {
         await octokit.graphql(`
@@ -55017,7 +52114,10 @@ const createGitHubRepository = async ({ octokit, name, }) => {
         const blocked = gpr.mergeStateStatus === 'BLOCKED' && mode !== 'admin';
         const behind = gpr.mergeStateStatus === 'BEHIND' && mode !== 'admin';
         const dirty = gpr.mergeStateStatus === 'DIRTY';
-        return !gpr.isDraft && !blocked && !behind && !dirty;
+        // A merge by an admin token bypasses branch protection, so a PR that may
+        // be blocked is merged only in admin mode.
+        const unknown = gpr.mergeStateStatus === 'UNKNOWN' && mode !== 'admin';
+        return !gpr.isDraft && !blocked && !behind && !dirty && !unknown;
     };
     const enableGraphPullRequestAutoMerge = async (gprmi) => {
         await octokit.graphql(`
@@ -55046,6 +52146,19 @@ const createGitHubRepository = async ({ octokit, name, }) => {
         });
     };
     //--- MERGE SUPPORT END ---
+    const findOpenPullRequest = async (branch, base) => {
+        const { data: prs } = await octokit.rest.pulls.list({
+            ...defaults,
+            state: 'open',
+            head: `${defaults.owner}:${branch}`,
+            ...(base !== undefined ? { base } : {}),
+        });
+        return prs[0] ?? null;
+    };
+    // Read after a failed write of the ref, since GitHub's message for a
+    // missing ref is not a documented contract. A failed read leaves it unknown.
+    // The base branch was read already, so a 404 is not an unreadable repository.
+    const isBranchMissing = (name) => octokit.rest.git.getRef({ ...defaults, ref: `heads/${name}` }).then(() => false, (e) => (0,errors/* isHttpError */.d)(e) && e.status === 404);
     const getBaseBranch = async () => {
         const { data: base } = await octokit.rest.git.getRef({
             ...defaults,
@@ -55056,50 +52169,94 @@ const createGitHubRepository = async ({ octokit, name, }) => {
     return {
         owner: defaults.owner,
         name: defaults.repo,
+        baseBranch: targetBranch,
+        defaultBranch: repo.default_branch,
         getBaseBranch,
+        getBranch: async (name) => {
+            try {
+                const { data } = await octokit.rest.git.getRef({ ...defaults, ref: `heads/${name}` });
+                return { name, sha: data.object.sha };
+            }
+            catch (e) {
+                // The repository was read already, so a 404 is a missing branch, not an unreadable repository.
+                if ((0,errors/* isHttpError */.d)(e) && e.status === 404) {
+                    return null;
+                }
+                throw e;
+            }
+        },
         createBranch: async (name) => {
             const base = await getBaseBranch();
-            // update exisiting branch
-            const updated = await octokit.rest.git
-                .updateRef({
-                ...defaults,
-                ref: `heads/${name}`,
-                sha: base.sha,
-                force: true,
-            })
-                .then(({ data }) => data, () => null);
-            if (updated !== null) {
-                return {
-                    name,
-                    sha: updated.object.sha,
-                };
-            }
-            // create branch
-            const { data: ref } = await octokit.rest.git.createRef({
-                ...defaults,
-                ref: `refs/heads/${name}`,
-                sha: base.sha,
-            });
-            return {
-                name,
-                sha: ref.object.sha,
+            const moveRef = async () => {
+                const { data } = await octokit.rest.git.updateRef({
+                    ...defaults,
+                    ref: `heads/${name}`,
+                    sha: base.sha,
+                    force: true,
+                });
+                return { name, sha: data.object.sha };
             };
+            try {
+                return await moveRef();
+            }
+            catch (e) {
+                if (!(await isBranchMissing(name))) {
+                    throw e;
+                }
+            }
+            try {
+                const { data: ref } = await octokit.rest.git.createRef({
+                    ...defaults,
+                    ref: `refs/heads/${name}`,
+                    sha: base.sha,
+                });
+                return { name, sha: ref.object.sha };
+            }
+            catch (e) {
+                // A create GitHub applied before its response was lost is sent again
+                // and fails with "Reference already exists", so the ref that now
+                // exists is moved instead.
+                return await moveRef().catch(() => {
+                    throw e;
+                });
+            }
         },
         deleteBranch: async (name) => {
-            await octokit.rest.git.deleteRef({
+            await octokit.rest.git
+                .deleteRef({
                 ...defaults,
                 ref: `heads/${name}`,
+            })
+                .catch(async (e) => {
+                if (!(await isBranchMissing(name))) {
+                    throw e;
+                }
             });
         },
         createTree: async ({ parent, files, deleteFiles }) => {
+            // A tree entry's `content` is a UTF-8 string, in which bytes that are not
+            // valid UTF-8 would become U+FFFD, so such a file, and one with a NUL byte
+            // that GitHub is not known to keep, is written as a blob from base64 first.
+            // The blobs are created one at a time, as GitHub asks of requests that
+            // create content, to keep clear of secondary rate limits.
+            const entries = [];
+            for (const file of files) {
+                if ((0,external_node_buffer_.isUtf8)(file.content) && !file.content.includes(0)) {
+                    entries.push({ mode: file.mode, path: file.path, content: file.content.toString('utf8') });
+                }
+                else {
+                    const { data: blob } = await octokit.rest.git.createBlob({
+                        ...defaults,
+                        content: file.content.toString('base64'),
+                        encoding: 'base64',
+                    });
+                    entries.push({ mode: file.mode, path: file.path, sha: blob.sha });
+                }
+            }
             const { data: tree } = await octokit.rest.git.createTree({
                 ...defaults,
                 base_tree: parent,
-                tree: files.map((file) => ({
-                    mode: file.mode,
-                    path: file.path,
-                    content: file.content,
-                })),
+                tree: entries,
             });
             let filesToDelete = [];
             if (deleteFiles.length > 0) {
@@ -55108,17 +52265,17 @@ const createGitHubRepository = async ({ octokit, name, }) => {
                 // they should be removed to avoid the following error:
                 // HttpError: GitRPC::BadObjectState
                 // Get the entire tree of the parent commit
-                const originTree = await listTree(parent);
+                const originTree = await listTree(parent, true);
                 if (originTree.truncated) {
                     core/* info */.pq('The tree in the requested repository was truncated due to size. This may cause issues with the deletion of files.');
                     core/* info */.pq('The limit for the tree array is 100,000 entries with a maximum size of 7 MB when using the recursive parameter. ');
                     core/* info */.pq('See: https://docs.github.com/en/rest/git/trees?apiVersion=2022-11-28#get-a-tree');
                 }
                 core/* debug */.Yz(`Listing files present in the tree of the parent commit:`);
-                originTree.tree.map((treeFile) => {
+                originTree.entries.map((treeFile) => {
                     core/* debug */.Yz(`Tree file: ${JSON.stringify(treeFile.path)}`);
                 });
-                filesToDelete = originTree.tree.reduce((acc, treeFile) => {
+                filesToDelete = originTree.entries.reduce((acc, treeFile) => {
                     const fileToDelete = deleteFiles.find((f) => f.path === treeFile.path);
                     if (fileToDelete !== undefined) {
                         core/* info */.pq(`Delete: file: ${fileToDelete.path} is present and will be deleted`);
@@ -55144,15 +52301,7 @@ const createGitHubRepository = async ({ octokit, name, }) => {
             });
             return newTree.sha;
         },
-        getTree: async (sha) => {
-            const tree = await listTree(sha);
-            return {
-                truncated: tree.truncated,
-                entries: tree.tree.flatMap(({ path, mode, type, sha }) => path !== undefined && mode !== undefined && type !== undefined && sha !== undefined
-                    ? [{ path, mode, type, sha }]
-                    : []),
-            };
-        },
+        getTree: (sha) => listTree(sha, true),
         getCommit: async (sha) => {
             const { data: commit } = await octokit.rest.git.getCommit({
                 ...defaults,
@@ -55187,21 +52336,14 @@ const createGitHubRepository = async ({ octokit, name, }) => {
             return commit;
         },
         compareCommits: async (base, head) => {
-            const { data: diff } = await octokit.rest.repos.compareCommits({
-                ...defaults,
-                base,
-                head,
-            });
-            return diff.files;
+            // Only the merge base is taken from the comparison: its file list pairs
+            // a deleted file with an added one of the same content as one rename,
+            // and holds at most 300 files, even when paginated.
+            const { data } = await octokit.rest.repos.compareCommits({ ...defaults, base, head });
+            const diff = await diffTrees(data.merge_base_commit.commit.tree.sha, head);
+            return diff.sort((a, b) => (a.filename < b.filename ? -1 : 1));
         },
-        findExistingPullRequestByBranch: async (branch) => {
-            const { data: prs } = await octokit.rest.pulls.list({
-                ...defaults,
-                state: 'open',
-                head: `${defaults.owner}:${branch}`,
-            });
-            return prs[0] ?? null;
-        },
+        findExistingPullRequestByBranch: findOpenPullRequest,
         closePullRequest: async (number) => {
             await octokit.rest.pulls.update({
                 ...defaults,
@@ -55220,7 +52362,7 @@ const createGitHubRepository = async ({ octokit, name, }) => {
                 });
                 return data;
             }
-            else {
+            try {
                 const { data } = await octokit.rest.pulls.create({
                     ...defaults,
                     base: targetBranch,
@@ -55230,21 +52372,39 @@ const createGitHubRepository = async ({ octokit, name, }) => {
                 });
                 return data;
             }
+            catch (e) {
+                // A create GitHub applied before its response was lost or cut short
+                // is sent again and fails with "A pull request already exists". Only
+                // one against the base is taken: anyone may open one from the branch.
+                const created = await findOpenPullRequest(branch, targetBranch).catch(() => null);
+                if (created === null) {
+                    throw e;
+                }
+                return created;
+            }
         },
         mergePullRequest: async ({ number, mode, strategy, commitHeadline, commitBody }) => {
             // Get GraphQl version of PR, as REST version isn't as complete
-            const gpr = await getGraphPullRequest(number);
+            const gpr = await getSettledGraphPullRequest(number, mode);
             // Handle pre-merge checks
             if (gpr.isInMergeQueue || gpr.merged)
                 return MergeResult.AlreadyHandled;
             mode = coerceMergeMode(mode, gpr);
-            if (gpr.autoMergeRequest) {
-                if (mode === 'auto') {
-                    return MergeResult.AlreadyHandled; // Already set to auto
+            const request = gpr.autoMergeRequest;
+            if (request) {
+                // A request whose method or commit message differs from the config is
+                // replaced. With a merge queue, the queue's rule sets the method. An
+                // empty headline or body is never sent, so GitHub's own is kept, and
+                // a rebase makes no merge commit, so GitHub may not keep one. Text is
+                // compared trimmed: GitHub may drop the line breaks around a body.
+                const sameText = (sent, kept) => !sent || sent.trim() === (kept ?? '').trim();
+                const sameMessage = strategy === 'rebase' ||
+                    (sameText(commitHeadline, request.commitHeadline) && sameText(commitBody, request.commitBody));
+                const same = gpr.isMergeQueueEnabled || (request.mergeMethod === strategy.toUpperCase() && sameMessage);
+                if (mode === 'auto' && same) {
+                    return MergeResult.AlreadyHandled;
                 }
-                else {
-                    await disablePullRequestAutoMerge(gpr.id);
-                }
+                await mutateUnlessApplied(number, () => disablePullRequestAutoMerge(gpr.id), (read) => !read.autoMergeRequest);
             }
             if (!canMergePr(gpr, mode))
                 return MergeResult.Unmergeable;
@@ -55256,11 +52416,11 @@ const createGitHubRepository = async ({ octokit, name, }) => {
                 pullRequestId: gpr.id,
             };
             if (mode == 'auto') {
-                await enableGraphPullRequestAutoMerge(mergeInputs);
+                await mutateUnlessApplied(number, () => enableGraphPullRequestAutoMerge(mergeInputs), (read) => !!read.autoMergeRequest || read.isInMergeQueue || read.merged);
                 return MergeResult.Prepared;
             }
             else {
-                await mergeGraphPullRequest(mergeInputs);
+                await mutateUnlessApplied(number, () => mergeGraphPullRequest(mergeInputs), (read) => read.merged);
                 return MergeResult.Merged;
             }
         },
@@ -55298,7 +52458,23 @@ const createGitHubRepository = async ({ octokit, name, }) => {
         },
     };
 };
+/**
+ * Creates the client for the GitHub API at `github_api_url`. Throws, without
+ * repeating the URL, when it holds a user name or password or is not an http
+ * or https URL: every request to it would fail, and the error would print the
+ * URL, password included.
+ */
 const createGitHub = (inputs) => {
+    // Any "@" rather than the parsed user name and password: a password with an
+    // unencoded "/" parses as a host and a path ("http://u:/PW@host" has host
+    // "u"), and would then be printed in the path of every request.
+    if (inputs.github_api_url.includes('@')) {
+        throw new Error('github_api_url must not contain a user name or password ("user:password@"). Pass the token in github_token.');
+    }
+    const url = URL.parse(inputs.github_api_url);
+    if (url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+        throw new Error('github_api_url must be an http or https URL, such as "https://api.github.com".');
+    }
     const octokit = createOctokit({ token: inputs.github_token, baseUrl: inputs.github_api_url });
     return {
         initializeRepository: (name) => createGitHubRepository({ octokit, name }),
@@ -55372,28 +52548,16 @@ const logFailure = (e, log, suffix = '') => {
 /***/ ((module, __unused_webpack___webpack_exports__, __nccwpck_require__) => {
 
 __nccwpck_require__.a(module, async (__webpack_handle_async_dependencies__, __webpack_async_result__) => { try {
-/* harmony import */ var node_fs_promises__WEBPACK_IMPORTED_MODULE_0__ = __nccwpck_require__(1455);
-/* harmony import */ var node_fs_promises__WEBPACK_IMPORTED_MODULE_0___default = /*#__PURE__*/__nccwpck_require__.n(node_fs_promises__WEBPACK_IMPORTED_MODULE_0__);
-/* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_1__ = __nccwpck_require__(6760);
-/* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_1___default = /*#__PURE__*/__nccwpck_require__.n(node_path__WEBPACK_IMPORTED_MODULE_1__);
-/* harmony import */ var _actions_core__WEBPACK_IMPORTED_MODULE_2__ = __nccwpck_require__(6352);
-/* harmony import */ var ejs__WEBPACK_IMPORTED_MODULE_3__ = __nccwpck_require__(3832);
-/* harmony import */ var fast_glob__WEBPACK_IMPORTED_MODULE_4__ = __nccwpck_require__(5161);
-/* harmony import */ var fast_glob__WEBPACK_IMPORTED_MODULE_4___default = /*#__PURE__*/__nccwpck_require__.n(fast_glob__WEBPACK_IMPORTED_MODULE_4__);
-/* harmony import */ var micromatch__WEBPACK_IMPORTED_MODULE_5__ = __nccwpck_require__(7843);
-/* harmony import */ var micromatch__WEBPACK_IMPORTED_MODULE_5___default = /*#__PURE__*/__nccwpck_require__.n(micromatch__WEBPACK_IMPORTED_MODULE_5__);
-/* harmony import */ var _config_js__WEBPACK_IMPORTED_MODULE_6__ = __nccwpck_require__(1968);
-/* harmony import */ var _constants_js__WEBPACK_IMPORTED_MODULE_7__ = __nccwpck_require__(1787);
-/* harmony import */ var _errors_js__WEBPACK_IMPORTED_MODULE_8__ = __nccwpck_require__(1967);
-/* harmony import */ var _github_js__WEBPACK_IMPORTED_MODULE_9__ = __nccwpck_require__(7555);
-/* harmony import */ var _inputs_js__WEBPACK_IMPORTED_MODULE_10__ = __nccwpck_require__(9481);
-/* harmony import */ var _log_js__WEBPACK_IMPORTED_MODULE_11__ = __nccwpck_require__(7416);
-/* harmony import */ var _signing_js__WEBPACK_IMPORTED_MODULE_12__ = __nccwpck_require__(1691);
-/* harmony import */ var _sync_js__WEBPACK_IMPORTED_MODULE_13__ = __nccwpck_require__(440);
-
-
-
-
+/* harmony import */ var _actions_core__WEBPACK_IMPORTED_MODULE_0__ = __nccwpck_require__(6352);
+/* harmony import */ var _config_js__WEBPACK_IMPORTED_MODULE_1__ = __nccwpck_require__(1968);
+/* harmony import */ var _constants_js__WEBPACK_IMPORTED_MODULE_2__ = __nccwpck_require__(1787);
+/* harmony import */ var _errors_js__WEBPACK_IMPORTED_MODULE_3__ = __nccwpck_require__(1967);
+/* harmony import */ var _github_js__WEBPACK_IMPORTED_MODULE_4__ = __nccwpck_require__(7555);
+/* harmony import */ var _inputs_js__WEBPACK_IMPORTED_MODULE_5__ = __nccwpck_require__(9481);
+/* harmony import */ var _log_js__WEBPACK_IMPORTED_MODULE_6__ = __nccwpck_require__(7416);
+/* harmony import */ var _resolve_js__WEBPACK_IMPORTED_MODULE_7__ = __nccwpck_require__(1738);
+/* harmony import */ var _signing_js__WEBPACK_IMPORTED_MODULE_8__ = __nccwpck_require__(1691);
+/* harmony import */ var _sync_js__WEBPACK_IMPORTED_MODULE_9__ = __nccwpck_require__(440);
 
 
 
@@ -55409,107 +52573,83 @@ const FAILURE_PAUSE_MS = 10_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const run = async () => {
     const cwd = process.cwd();
-    const inputs = (0,_inputs_js__WEBPACK_IMPORTED_MODULE_10__/* .getInputs */ .G)();
+    const inputs = (0,_inputs_js__WEBPACK_IMPORTED_MODULE_5__/* .getInputs */ .G)();
     let sign;
+    let github;
     try {
-        sign = await (0,_signing_js__WEBPACK_IMPORTED_MODULE_12__/* .loadCommitSignature */ .MK)(inputs);
+        sign = await (0,_signing_js__WEBPACK_IMPORTED_MODULE_8__/* .loadCommitSignature */ .MK)(inputs);
+        github = (0,_github_js__WEBPACK_IMPORTED_MODULE_4__/* .createGitHub */ .Cl)(inputs);
     }
     catch (e) {
-        (0,_log_js__WEBPACK_IMPORTED_MODULE_11__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1);
+        (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
         return 1;
     }
     // `inputs` keeps every value as a raw string; getBooleanInput rejects anything
     // that is not a YAML 1.2 boolean instead of treating it as false.
-    const continueOnFailure = _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .getBooleanInput */ .Vt('continue_on_failure');
+    const continueOnFailure = _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .getBooleanInput */ .Vt('continue_on_failure');
     let config;
     try {
-        config = await (0,_config_js__WEBPACK_IMPORTED_MODULE_6__/* .loadConfig */ .Z9)(inputs.config_file);
+        config = await (0,_config_js__WEBPACK_IMPORTED_MODULE_1__/* .loadConfig */ .Z9)(inputs.config_file);
     }
     catch (e) {
-        (0,_log_js__WEBPACK_IMPORTED_MODULE_11__/* .logFailure */ .H1)(new _errors_js__WEBPACK_IMPORTED_MODULE_8__/* .ContextError */ .af(`Load config error: ${inputs.config_file}#`, e), _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1);
+        (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(new _errors_js__WEBPACK_IMPORTED_MODULE_3__/* .ContextError */ .af(`Load config error: ${inputs.config_file}: `, e), _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
         return 1;
     }
-    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_11__/* .json */ .Pq)(config)}`);
+    _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .json */ .Pq)(config)}`);
     const settings = config.settings;
-    const github = (0,_github_js__WEBPACK_IMPORTED_MODULE_9__/* .createGitHub */ .Cl)(inputs);
     const prUrls = new Set();
     const syncedFiles = new Set();
-    const control = (0,_sync_js__WEBPACK_IMPORTED_MODULE_13__/* .createFailureControl */ .o0)({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
-    for (const [i, entry] of config.patterns.entries()) {
-        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('	');
-        const cfg = (0,_sync_js__WEBPACK_IMPORTED_MODULE_13__/* .resolveEntryConfig */ .pT)(settings, entry);
-        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`patterns.${i} - merged config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_11__/* .json */ .Pq)(cfg)}`);
-        // Resolve files. Promise.all would report whichever file fails first in
-        // time, so the reported entry would depend on I/O timing; the first failing
-        // entry in config order is reported instead.
-        const resolved = await Promise.allSettled(entry.files.map(async (f, j) => {
-            const id = `patterns.${i}.files.${j}`;
-            try {
-                const file = typeof f === 'string'
-                    ? {
-                        ..._constants_js__WEBPACK_IMPORTED_MODULE_7__/* .defaultFile */ .kL,
-                        from: f,
-                        to: f,
-                    }
-                    : {
-                        ...f,
-                        exclude: f.exclude ?? _constants_js__WEBPACK_IMPORTED_MODULE_7__/* .defaultFile */ .kL.exclude,
-                    };
-                const filepath = node_path__WEBPACK_IMPORTED_MODULE_1__.resolve(cwd, file.from);
-                const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.stat(filepath);
-                let paths;
-                if (stat.isDirectory()) {
-                    const list = await fast_glob__WEBPACK_IMPORTED_MODULE_4___default()('**/*', {
-                        absolute: false,
-                        onlyFiles: true,
-                        cwd: node_path__WEBPACK_IMPORTED_MODULE_1__.join(cwd, file.from),
-                    });
-                    paths = list.map((p) => [node_path__WEBPACK_IMPORTED_MODULE_1__.join(file.from, p), node_path__WEBPACK_IMPORTED_MODULE_1__.join(file.to, p)]);
-                    if (file.exclude.length > 0) {
-                        paths = paths.filter(([from]) => file.exclude.every((e) => !micromatch__WEBPACK_IMPORTED_MODULE_5___default().isMatch(from, node_path__WEBPACK_IMPORTED_MODULE_1__.join(file.from, e))));
-                    }
-                }
-                else {
-                    paths = [[file.from, file.to]];
-                    if (file.exclude.length > 0) {
-                        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .warning */ .$e(`${id} - "exclude" specified for "${file.from}" was ignored because it is a single file.`);
-                    }
-                }
-                return await Promise.all(paths.map(async ([from, to]) => {
-                    const fpath = node_path__WEBPACK_IMPORTED_MODULE_1__.join(cwd, from);
-                    const raw = await node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.readFile(fpath, 'utf8');
-                    const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.stat(fpath);
-                    const mode = (stat.mode & node_fs_promises__WEBPACK_IMPORTED_MODULE_0__.constants.S_IXUSR) !== 0 ? '100755' : '100644';
-                    const content = entry.template !== undefined ? ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(raw, entry.template) : raw;
-                    return {
-                        from,
-                        to,
-                        mode,
-                        content,
-                    };
-                }));
-            }
-            catch (reason) {
-                throw new _errors_js__WEBPACK_IMPORTED_MODULE_8__/* .ContextError */ .af(`${id} - File resolve error: `, reason);
-            }
-        }));
-        const failed = resolved.find((r) => r.status === 'rejected');
-        if (failed !== undefined) {
-            (0,_log_js__WEBPACK_IMPORTED_MODULE_11__/* .logFailure */ .H1)(failed.reason, _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1);
-            return 1;
+    let patterns;
+    try {
+        const rendered = config.patterns.map((entry, index) => {
+            const cfg = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .resolveEntryConfig */ .pT)(settings, entry);
+            return {
+                entry,
+                cfg,
+                templates: (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .renderPatternTemplates */ .Uj)({ config: cfg, index }),
+                repositories: (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .uniqueRepositories */ .Ay)({
+                    index,
+                    repositories: entry.repositories,
+                    warn: (message) => _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .warning */ .$e(message),
+                }),
+            };
+        });
+        (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .checkSyncBranches */ .YN)(rendered.flatMap(({ repositories, cfg, templates: { branch } }, index) => repositories.map((name) => ({ index, name, branch, disabled: cfg.pull_request.disabled }))));
+        // Resolved here rather than in the loop below: a missing file, an invalid
+        // `to` or a broken file template in a later pattern would otherwise end the
+        // run after earlier patterns had written, and a retry fails the same way.
+        // One pattern at a time, so the reported entry is the first in config order.
+        patterns = [];
+        for (const [index, pattern] of rendered.entries()) {
+            const files = await (0,_resolve_js__WEBPACK_IMPORTED_MODULE_7__/* .resolveFiles */ .s)({
+                cwd,
+                index,
+                files: pattern.entry.files,
+                template: pattern.entry.template,
+                warn: (message) => _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .warning */ .$e(message),
+            });
+            patterns.push({ ...pattern, files });
         }
-        const files = resolved.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
-        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`patterns.${i} - files:`);
+    }
+    catch (e) {
+        (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
+        return 1;
+    }
+    const control = (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .createFailureControl */ .o0)({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
+    for (const [i, { entry, cfg, templates, repositories, files }] of patterns.entries()) {
+        _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .info */ .pq('	');
+        _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`patterns.${i} - merged config: ${(0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .json */ .Pq)(cfg)}`);
+        _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`patterns.${i} - files:`);
         for (const file of files) {
-            _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`  - from "${file.from}" to "${file.to}"`);
+            _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`  - from "${file.from}" to "${file.to}"`);
         }
         // Commit to repository
-        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq(`Synchronize ${files.length} files:`);
+        _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .info */ .pq(`Synchronize ${files.length} files:`);
         const deleteFiles = entry.delete_files !== undefined
             ? entry.delete_files.map((f) => {
                 const deleteFile = typeof f === 'string'
                     ? {
-                        ..._constants_js__WEBPACK_IMPORTED_MODULE_7__/* .defaultDeleteFile */ .t3,
+                        ..._constants_js__WEBPACK_IMPORTED_MODULE_2__/* .defaultDeleteFile */ .t3,
                         path: f,
                         type: 'file',
                     }
@@ -55520,17 +52660,28 @@ const run = async () => {
             })
             : [];
         for (const deleteFile of deleteFiles) {
-            _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .debug */ .Yz(`  - delete "${deleteFile.path}" of type "${deleteFile.type}"`);
+            _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .debug */ .Yz(`  - delete "${deleteFile.path}" of type "${deleteFile.type}"`);
         }
-        for (const name of entry.repositories) {
-            _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .info */ .pq('	');
+        for (const name of repositories) {
+            _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .info */ .pq('	');
             const sync = async () => {
                 const repo = await github
                     .initializeRepository(name)
-                    .catch((0,_errors_js__WEBPACK_IMPORTED_MODULE_8__/* .rethrow */ .AL)(`patterns.${i} ${name} - Repository initializing error: `));
-                const result = await (0,_sync_js__WEBPACK_IMPORTED_MODULE_13__/* .syncRepository */ .sY)({ repo, name, index: i, config: cfg, files, deleteFiles, sign });
+                    .catch((0,_errors_js__WEBPACK_IMPORTED_MODULE_3__/* .rethrow */ .AL)(`patterns.${i} ${name} - Repository initializing error: `));
+                const result = await (0,_sync_js__WEBPACK_IMPORTED_MODULE_9__/* .syncRepository */ .sY)({
+                    repo,
+                    name,
+                    index: i,
+                    config: cfg,
+                    templates,
+                    files,
+                    deleteFiles,
+                    sign,
+                });
                 if (result !== null) {
-                    prUrls.add(result.pullRequestUrl);
+                    if (result.pullRequestUrl !== null) {
+                        prUrls.add(result.pullRequestUrl);
+                    }
                     for (const filename of result.syncedFiles) {
                         syncedFiles.add(filename);
                     }
@@ -55542,10 +52693,10 @@ const run = async () => {
         }
     }
     const failure = await control.retryFailures();
-    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setOutput */ .uH('pull_request_urls', [...prUrls]);
-    _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setOutput */ .uH('synced_files', [...syncedFiles]);
+    _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setOutput */ .uH('pull_request_urls', [...prUrls]);
+    _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setOutput */ .uH('synced_files', [...syncedFiles]);
     if (failure !== null) {
-        _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1(failure);
+        _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1(failure);
         return 1;
     }
     return 0;
@@ -55555,12 +52706,210 @@ try {
     process.exit(code);
 }
 catch (e) {
-    (0,_log_js__WEBPACK_IMPORTED_MODULE_11__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_2__/* .setFailed */ .C1);
+    (0,_log_js__WEBPACK_IMPORTED_MODULE_6__/* .logFailure */ .H1)(e, _actions_core__WEBPACK_IMPORTED_MODULE_0__/* .setFailed */ .C1);
     process.exit(1);
 }
 
 __webpack_async_result__();
 } catch(e) { __webpack_async_result__(e); } }, 1);
+
+/***/ }),
+
+/***/ 1738:
+/***/ ((__unused_webpack_module, __webpack_exports__, __nccwpck_require__) => {
+
+/* harmony export */ __nccwpck_require__.d(__webpack_exports__, {
+/* harmony export */   s: () => (/* binding */ resolveFiles)
+/* harmony export */ });
+/* harmony import */ var node_buffer__WEBPACK_IMPORTED_MODULE_0__ = __nccwpck_require__(4573);
+/* harmony import */ var node_buffer__WEBPACK_IMPORTED_MODULE_0___default = /*#__PURE__*/__nccwpck_require__.n(node_buffer__WEBPACK_IMPORTED_MODULE_0__);
+/* harmony import */ var node_fs_promises__WEBPACK_IMPORTED_MODULE_1__ = __nccwpck_require__(1455);
+/* harmony import */ var node_fs_promises__WEBPACK_IMPORTED_MODULE_1___default = /*#__PURE__*/__nccwpck_require__.n(node_fs_promises__WEBPACK_IMPORTED_MODULE_1__);
+/* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_2__ = __nccwpck_require__(6760);
+/* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_2___default = /*#__PURE__*/__nccwpck_require__.n(node_path__WEBPACK_IMPORTED_MODULE_2__);
+/* harmony import */ var ejs__WEBPACK_IMPORTED_MODULE_3__ = __nccwpck_require__(3832);
+/* harmony import */ var micromatch__WEBPACK_IMPORTED_MODULE_4__ = __nccwpck_require__(7843);
+/* harmony import */ var micromatch__WEBPACK_IMPORTED_MODULE_4___default = /*#__PURE__*/__nccwpck_require__.n(micromatch__WEBPACK_IMPORTED_MODULE_4__);
+/* harmony import */ var _constants_js__WEBPACK_IMPORTED_MODULE_5__ = __nccwpck_require__(1787);
+/* harmony import */ var _errors_js__WEBPACK_IMPORTED_MODULE_6__ = __nccwpck_require__(1967);
+
+
+
+
+
+
+
+/**
+ * Why a path cannot be written to a Git tree, or `null` when it can.
+ * `to` is the normalized POSIX path in the target repository.
+ */
+const invalidTargetReason = (to) => {
+    if (to === '.')
+        return 'it is empty';
+    if (node_path__WEBPACK_IMPORTED_MODULE_2__.posix.isAbsolute(to))
+        return 'it is absolute';
+    if (to.endsWith('/'))
+        return 'it ends with "/"';
+    if (to === '..' || to.startsWith('../'))
+        return 'it is outside the repository';
+    return null;
+};
+const contains = (dir, p) => {
+    const rel = node_path__WEBPACK_IMPORTED_MODULE_2__.relative(dir, p);
+    return rel === '' || (rel.split(node_path__WEBPACK_IMPORTED_MODULE_2__.sep)[0] !== '..' && !node_path__WEBPACK_IMPORTED_MODULE_2__.isAbsolute(rel));
+};
+const isMissingTarget = (e) => {
+    const code = e?.code;
+    return code === 'ENOENT' || code === 'ELOOP';
+};
+/**
+ * Lists the files under `root` as '/'-separated paths relative to it, following
+ * symbolic links. Like fast-glob's `**\/*`, entries whose name starts with a dot
+ * and links that point nowhere are skipped. fast-glob has no cycle detection, so
+ * a link back to one of its parent directories made it walk until the OS link
+ * limit or out of memory; here such a link fails, naming it.
+ */
+const listFiles = async (root, cwd) => {
+    const files = [];
+    const display = (p) => node_path__WEBPACK_IMPORTED_MODULE_2__.relative(cwd, p) || '.';
+    const visit = async (rel, ancestors) => {
+        const dir = node_path__WEBPACK_IMPORTED_MODULE_2__.join(root, rel);
+        const real = ancestors[ancestors.length - 1];
+        // Sorted, so that the files and the link named in a cycle error do not
+        // depend on the order the file system lists a directory in.
+        const entries = (await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.readdir(dir, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name));
+        for (const entry of entries) {
+            if (entry.name.startsWith('.'))
+                continue;
+            const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`;
+            const child = node_path__WEBPACK_IMPORTED_MODULE_2__.join(root, childRel);
+            if (entry.isSymbolicLink()) {
+                const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.stat(child).catch((e) => {
+                    if (isMissingTarget(e))
+                        return null;
+                    throw e;
+                });
+                if (stat === null)
+                    continue;
+                if (stat.isFile()) {
+                    files.push(childRel);
+                }
+                else if (stat.isDirectory()) {
+                    const target = await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.realpath(child);
+                    // A link to a directory above `root` is not in `ancestors` yet, but it
+                    // contains the link all the same.
+                    if (ancestors.includes(target) || contains(target, real)) {
+                        throw new Error(`Symbolic link cycle: "${display(child)}" points to "${display(target)}", which contains the link`);
+                    }
+                    await visit(childRel, [...ancestors, target]);
+                }
+            }
+            else if (entry.isFile()) {
+                files.push(childRel);
+            }
+            else if (entry.isDirectory()) {
+                await visit(childRel, [...ancestors, node_path__WEBPACK_IMPORTED_MODULE_2__.join(real, entry.name)]);
+            }
+        }
+    };
+    await visit('', [await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.realpath(root)]);
+    return files;
+};
+/**
+ * Renders one file. The error names the file: an entry that is a directory
+ * names only the directory, and EJS, given no `filename`, prints `ejs` for it.
+ * `filename` is not passed because it would also change how `include` resolves.
+ */
+const render = (text, template, from) => {
+    try {
+        return Buffer.from(ejs__WEBPACK_IMPORTED_MODULE_3__/* ["default"] */ .A.render(text, template), 'utf8');
+    }
+    catch (e) {
+        throw new _errors_js__WEBPACK_IMPORTED_MODULE_6__/* .ContextError */ .af(`Render template "${from}" error: `, e);
+    }
+};
+const resolveEntry = async (f, { cwd, template, warn, id }) => {
+    const file = typeof f === 'string'
+        ? { from: f, to: f, exclude: _constants_js__WEBPACK_IMPORTED_MODULE_5__/* .defaultFile */ .kL.exclude }
+        : { ...f, exclude: f.exclude ?? _constants_js__WEBPACK_IMPORTED_MODULE_5__/* .defaultFile */ .kL.exclude };
+    const from = node_path__WEBPACK_IMPORTED_MODULE_2__.normalize(file.from);
+    const to = node_path__WEBPACK_IMPORTED_MODULE_2__.posix.normalize(file.to);
+    const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.stat(node_path__WEBPACK_IMPORTED_MODULE_2__.resolve(cwd, from));
+    let paths;
+    if (stat.isDirectory()) {
+        const list = await listFiles(node_path__WEBPACK_IMPORTED_MODULE_2__.resolve(cwd, from), cwd);
+        // Matching against the path relative to `from` keeps glob syntax in the
+        // directory name, such as `(app)` or a leading `!`, out of the pattern.
+        // `nonegate` keeps a pattern's own leading `!` literal, as it was when the
+        // pattern was joined onto `from`, instead of excluding everything else.
+        const kept = list.filter((p) => file.exclude.every((e) => !micromatch__WEBPACK_IMPORTED_MODULE_4___default().isMatch(p, e, { nonegate: true })));
+        paths = kept.map((p) => [node_path__WEBPACK_IMPORTED_MODULE_2__.join(from, p), node_path__WEBPACK_IMPORTED_MODULE_2__.posix.join(to, p)]);
+    }
+    else {
+        paths = [[from, to]];
+        if (file.exclude.length > 0) {
+            warn(`${id} - "exclude" specified for "${file.from}" was ignored because it is a single file.`);
+        }
+    }
+    for (const [, dest] of paths) {
+        const reason = invalidTargetReason(dest);
+        if (reason !== null) {
+            // A single file's `to` is shown as written, so that an empty one is not shown as ".".
+            const shown = stat.isDirectory() ? dest : file.to;
+            throw new Error(`Invalid "to" path "${shown}": ${reason}. It must name a file inside the target repository`);
+        }
+    }
+    return await Promise.all(paths.map(async ([from, to]) => {
+        const fpath = node_path__WEBPACK_IMPORTED_MODULE_2__.resolve(cwd, from);
+        const raw = await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.readFile(fpath);
+        const stat = await node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.stat(fpath);
+        const mode = (stat.mode & node_fs_promises__WEBPACK_IMPORTED_MODULE_1__.constants.S_IXUSR) !== 0 ? '100755' : '100644';
+        // Decoding bytes that are not valid UTF-8 would replace them with U+FFFD,
+        // so such a file, an image for one, is synced as it is, without rendering.
+        const content = template !== undefined && (0,node_buffer__WEBPACK_IMPORTED_MODULE_0__.isUtf8)(raw) ? render(raw.toString('utf8'), template, from) : raw;
+        return { from, to, mode, content };
+    }));
+};
+/**
+ * Reads the files of one pattern: expands directories, applies `exclude` and
+ * renders templates. Throws a `ContextError` naming the first failing entry.
+ * When entries share a destination, a directory's expansion included, the
+ * later entry in config order wins and a warning names the destination; the
+ * returned files have unique `to` paths.
+ */
+const resolveFiles = async ({ cwd, index, files, template, warn }) => {
+    // Promise.all would report whichever file fails first in time, so the reported
+    // entry would depend on I/O timing; the first failing entry in config order is
+    // reported instead.
+    const resolved = await Promise.allSettled(files.map(async (f, j) => {
+        const id = `patterns.${index}.files.${j}`;
+        try {
+            return await resolveEntry(f, { cwd, template, warn, id });
+        }
+        catch (reason) {
+            throw new _errors_js__WEBPACK_IMPORTED_MODULE_6__/* .ContextError */ .af(`${id} - File resolve error: `, reason);
+        }
+    }));
+    const failed = resolved.find((r) => r.status === 'rejected');
+    if (failed !== undefined) {
+        throw failed.reason;
+    }
+    const entries = resolved.flatMap((r, j) => r.status === 'fulfilled' ? r.value.map((file) => ({ file, id: `patterns.${index}.files.${j}` })) : []);
+    // Rejecting a duplicate would fail configurations that ran before. The later
+    // entry wins, as it did when both reached GitHub, whose tree keeps the last
+    // entry for a path; dropping the earlier one here keeps the count, the pull
+    // request body and the synced files on what is committed.
+    const latest = new Map();
+    for (const entry of entries) {
+        const earlier = latest.get(entry.file.to);
+        if (earlier !== undefined) {
+            warn(`${entry.id} - "${entry.file.to}" is also the destination of ${earlier.id}. The later entry wins: "${entry.file.from}" is synced to it, not "${earlier.file.from}".`);
+        }
+        latest.set(entry.file.to, entry);
+    }
+    return entries.filter((entry) => latest.get(entry.file.to) === entry).map(({ file }) => file);
+};
+
 
 /***/ }),
 
@@ -84254,15 +81603,22 @@ const buildCommitSignature = async (sign, tree, parent, message) => {
 
 // EXPORTS
 __nccwpck_require__.d(__webpack_exports__, {
+  YN: () => (/* binding */ checkSyncBranches),
   o0: () => (/* binding */ createFailureControl),
+  Uj: () => (/* binding */ renderPatternTemplates),
   pT: () => (/* binding */ resolveEntryConfig),
-  sY: () => (/* binding */ syncRepository)
+  sY: () => (/* binding */ syncRepository),
+  Ay: () => (/* binding */ uniqueRepositories)
 });
+
+// UNUSED EXPORTS: PULL_REQUEST_BODY_LIMIT, fitPullRequestBody
 
 // EXTERNAL MODULE: ./node_modules/.pnpm/@actions+core@3.0.1/node_modules/@actions/core/lib/core.js + 17 modules
 var core = __nccwpck_require__(6352);
 // EXTERNAL MODULE: ./node_modules/.pnpm/ejs@6.0.1/node_modules/ejs/lib/esm/ejs.js + 2 modules
 var ejs = __nccwpck_require__(3832);
+// EXTERNAL MODULE: ./src/config.ts + 70 modules
+var config = __nccwpck_require__(1968);
 // EXTERNAL MODULE: ./src/constants.ts
 var constants = __nccwpck_require__(1787);
 // EXTERNAL MODULE: ./src/errors.ts
@@ -84275,11 +81631,8 @@ var log = __nccwpck_require__(7416);
 var external_node_crypto_ = __nccwpck_require__(7598);
 ;// CONCATENATED MODULE: ./src/tree.ts
 
-/** The SHA Git gives a blob of `content`, written as UTF-8, as the GitHub API writes it. */
-const gitBlobSha = (content) => {
-    const body = Buffer.from(content, 'utf8');
-    return (0,external_node_crypto_.createHash)('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
-};
+/** The SHA Git gives a blob of `content`. */
+const gitBlobSha = (content) => (0,external_node_crypto_.createHash)('sha1').update(`blob ${content.length}\0`).update(content).digest('hex');
 /** Whether `tree` has each file, with the same content and mode, and none of `deletePaths`. */
 const hasFiles = (tree, files, deletePaths) => {
     const entries = new Map(tree.entries.map((e) => [e.path, e]));
@@ -86138,6 +83491,7 @@ const splitCommitMessage = (message) => {
 
 
 
+
 /**
  * The configuration of a pattern: the defaults, overridden by `settings`,
  * overridden by the pattern itself.
@@ -86160,11 +83514,245 @@ const renderIn = (context) => (template, data) => {
     }
 };
 /**
- * Whether the existing pull request's head may stay as it is when it has the
- * synced content: with `force`, it must be a single commit on the base; with
- * `sign`, it must be verified, as every commit the action creates is.
+ * The length a pull request body is cut to. GitHub rejects a body over 65,536
+ * characters; the margin is for a count that may differ from the length of a
+ * JavaScript string.
  */
-const canKeepHead = ({ head, pr, force, sign, }) => (!force || (head.parents.length === 1 && head.parents[0] === pr.base.sha)) && (sign === null || head.verified);
+const PULL_REQUEST_BODY_LIMIT = 60_000;
+/**
+ * Cuts a rendered pull request body longer than `PULL_REQUEST_BODY_LIMIT` at
+ * the last line break that fits, and appends a note on the lines left out
+ * before `PR_FOOTER`, which ends every rendered body. A body that fits is
+ * returned as it is, with `omittedLines` 0.
+ */
+const fitPullRequestBody = (body) => {
+    if (body.length <= PULL_REQUEST_BODY_LIMIT || !body.endsWith(constants/* PR_FOOTER */.lz)) {
+        return { body, omittedLines: 0 };
+    }
+    const text = body.slice(0, -constants/* PR_FOOTER */.lz.length);
+    const note = (lines) => `\n\n> [!NOTE]\n> ${lines} more lines of this description are not shown, to stay within the size GitHub allows. The "Files changed" tab of this pull request shows the changes, and the \`synced_files\` output of the workflow run lists every synced path.\n`;
+    // The note is measured with the largest count it can show, the line count of the whole text.
+    const budget = PULL_REQUEST_BODY_LIMIT - constants/* PR_FOOTER */.lz.length - note(text.split('\n').length).length;
+    const lineBreak = text.lastIndexOf('\n', budget);
+    // A single line longer than the budget is cut inside it, never between the halves of a surrogate pair.
+    const end = lineBreak >= 0 ? lineBreak : budget - (/[\uD800-\uDBFF]/.test(text[budget - 1] ?? '') ? 1 : 0);
+    const omittedLines = text.slice(end).replace(/^\n/, '').replace(/\n$/, '').split('\n').length;
+    return { body: `${text.slice(0, end)}${note(omittedLines)}${constants/* PR_FOOTER */.lz}`, omittedLines };
+};
+/**
+ * Compiles `pull_request.body` and checks it with the shapes a pull request
+ * can have: one changed file synced to the same path, one synced to another
+ * path, one deleted path, and all three. A syntax error or an unknown variable
+ * then fails before anything is written, including one inside a loop over the
+ * files or in a branch on `file.from !== file.to`. Any other error of that
+ * check is left to the real render: `<%- changes[0].to %>` throws without a
+ * changed file, yet renders in every pull request that has one.
+ */
+const compilePullRequestBody = ({ template, index, }) => {
+    const context = `patterns.${index} - Render pull request error: `;
+    let render;
+    try {
+        render = ejs/* default */.A.compile(template);
+    }
+    catch (e) {
+        throw new errors/* ContextError */.af(context, e);
+    }
+    const renderBody = (data) => render({
+        github: constants/* GH_SERVER */.Ad,
+        repository: constants/* GH_REPOSITORY */.p$,
+        workflow: constants/* GH_WORKFLOW */.E_,
+        run: {
+            id: constants/* GH_RUN_ID */.Yv,
+            number: constants/* GH_RUN_NUMBER */._c,
+            url: `${constants/* GH_SERVER */.Ad}/${constants/* GH_REPOSITORY */.p$}/actions/runs/${constants/* GH_RUN_ID */.Yv}`,
+        },
+        ...data,
+        index,
+    });
+    const sameChange = { from: 'a.txt', to: 'a.txt' };
+    const movedChange = { from: 'src/b.txt', to: 'b.txt' };
+    const deletion = { path: 'c.txt' };
+    for (const sample of [
+        { changes: [sameChange], deleted: [] },
+        { changes: [movedChange], deleted: [] },
+        { changes: [], deleted: [deletion] },
+        { changes: [sameChange, movedChange], deleted: [deletion] },
+    ]) {
+        try {
+            renderBody(sample);
+        }
+        catch (e) {
+            if (e instanceof ReferenceError) {
+                throw new errors/* ContextError */.af(context, e);
+            }
+        }
+    }
+    return renderBody;
+};
+const renderPullRequestTemplates = ({ config, index, }) => {
+    const title = renderIn(`patterns.${index} - Render pull request error: `)(config.pull_request.title, {
+        repository: constants/* GH_REPOSITORY */.p$,
+        index,
+    });
+    const renderBody = compilePullRequestBody({
+        template: [config.pull_request.body, constants/* PR_FOOTER */.lz].join('\n'),
+        index,
+    });
+    const { mode, commit: cc } = config.pull_request.merge;
+    let mergeCommit = null;
+    if (mode !== 'disabled' && cc.format) {
+        const renderMergeMessage = renderIn(`patterns.${index} - Render merge commit message error: `);
+        const message = renderMergeMessage(cc.format, {
+            prefix: cc.prefix ?? '',
+            subject: cc.subject ? renderMergeMessage(cc.subject, { repository: constants/* GH_REPOSITORY */.p$, index }) : '',
+            repository: constants/* GH_REPOSITORY */.p$,
+            index,
+        });
+        // Merge commit specifically needs headline to be separate
+        mergeCommit = splitCommitMessage(message);
+    }
+    return { title, renderBody, mergeCommit };
+};
+/**
+ * Renders the templates of a pattern before any repository is written to, so
+ * that a template error leaves every repository untouched. Their data has
+ * nothing about the target, so every repository of the pattern gets the same
+ * result. Only the pull request body needs the changes, which are known once
+ * the files are committed: it is compiled here and rendered later. With
+ * `pull_request.disabled`, the pull request's templates are never used, so
+ * they are not rendered, as the merge commit's are not without a merge.
+ */
+const renderPatternTemplates = ({ config, index }) => {
+    const branch = renderIn(`patterns.${index} - Render branch name error: `)(config.branch.format, {
+        prefix: config.branch.prefix,
+        repository: convertValidBranchName(constants/* GH_REPOSITORY */.p$),
+        index,
+    });
+    const renderCommitMessage = renderIn(`patterns.${index} - Render commit message error: `);
+    const commitMessage = renderCommitMessage(config.commit.format, {
+        prefix: config.commit.prefix,
+        subject: renderCommitMessage(config.commit.subject, { repository: constants/* GH_REPOSITORY */.p$, index }),
+        repository: constants/* GH_REPOSITORY */.p$,
+        index,
+    });
+    const pullRequest = config.pull_request.disabled ? null : renderPullRequestTemplates({ config, index });
+    return { branch, commitMessage, pullRequest };
+};
+const parseConfiguredRepository = (name) => {
+    const parsed = (0,config/* parseRepositoryName */.$M)(name);
+    if (parsed === undefined) {
+        throw new Error(`Repository name must be in the ${config/* REPOSITORY_NAME_FORMAT */.hK} format, not "${name}"`);
+    }
+    return parsed;
+};
+// GitHub matches owner and repository names in any case.
+const repositoryKey = ({ owner, repo }) => `${owner}/${repo}`.toLowerCase();
+/**
+ * The repositories of one pattern without the entries that repeat an earlier
+ * one: the same owner and repository in any case, with the same target branch
+ * part. Each dropped entry is reported through `warn`, since synchronizing it
+ * again would only repeat the same target.
+ */
+const uniqueRepositories = ({ index, repositories, warn, }) => {
+    const firstByKey = new Map();
+    for (const name of repositories) {
+        const parsed = parseConfiguredRepository(name);
+        const key = JSON.stringify([repositoryKey(parsed), parsed.branch ?? null]);
+        const first = firstByKey.get(key);
+        if (first === undefined) {
+            firstByKey.set(key, name);
+        }
+        else {
+            warn(`patterns.${index} - "${name}" repeats "${first}" in the repositories, so it is synchronized once.`);
+        }
+    }
+    return [...firstByKey.values()];
+};
+/**
+ * Throws when two targets would synchronize through the same branch of one
+ * repository: they would share one pull request, and each would overwrite the
+ * other's commits. `owner/repo` and `owner/repo@main` conflict even when
+ * main is the default branch, which is not known before the first request.
+ * For the same reason, two targets with `pull_request.disabled` conflict even
+ * when their branch is the base, which both would push to without losing
+ * commits: a branch that is not the base is reset to the base by each of them.
+ *
+ * Also throws when a target's branch is the target branch after `@` of
+ * another target in the same repository: the sync branch is reset to its own
+ * base before the commit, which would drop the commits of that target branch.
+ * And when a target's branch is its own target branch after `@` without
+ * `pull_request.disabled`, which `syncRepository()` would reject anyway after
+ * the repositories before it were written to.
+ */
+const checkSyncBranches = (targets) => {
+    const parsedTargets = targets.map((target) => ({ target, parsed: parseConfiguredRepository(target.name) }));
+    const firstByKey = new Map();
+    const conflicts = [];
+    for (const { target, parsed } of parsedTargets) {
+        const repository = `${parsed.owner}/${parsed.repo}`;
+        const key = JSON.stringify([repositoryKey(parsed), target.branch]);
+        const first = firstByKey.get(key);
+        if (first === undefined) {
+            firstByKey.set(key, target);
+            continue;
+        }
+        conflicts.push(`patterns.${first.index} "${first.name}" and patterns.${target.index} "${target.name}" both use the branch "${target.branch}" in ${repository}`);
+    }
+    const baseOwners = new Map();
+    for (const { target, parsed } of parsedTargets) {
+        if (parsed.branch !== undefined) {
+            const key = JSON.stringify([repositoryKey(parsed), parsed.branch]);
+            if (!baseOwners.has(key)) {
+                baseOwners.set(key, target);
+            }
+        }
+    }
+    const resets = [];
+    const ownBases = [];
+    for (const { target, parsed } of parsedTargets) {
+        if (parsed.branch === target.branch) {
+            if (!target.disabled) {
+                ownBases.push(`patterns.${target.index} "${target.name}" uses its target branch "${target.branch}"`);
+            }
+            continue;
+        }
+        const owner = baseOwners.get(JSON.stringify([repositoryKey(parsed), target.branch]));
+        if (owner !== undefined) {
+            resets.push(`patterns.${target.index} "${target.name}" uses the branch "${target.branch}", which patterns.${owner.index} "${owner.name}" synchronizes into`);
+        }
+    }
+    const sections = [];
+    if (conflicts.length > 0) {
+        sections.push([
+            "Sync branch conflict: these targets would share one branch and one pull request, and overwrite each other's commits:",
+            ...conflicts.map((c) => `  - ${c}`),
+            'Give each pattern a branch of its own (keep <%- index %> in branch.format). To sync a repository to more than one target branch, put each "owner/repo" or "owner/repo@branch" in a pattern of its own.',
+        ].join('\n'));
+    }
+    if (resets.length > 0) {
+        sections.push([
+            'Sync branch conflict: these targets may reset the target branch of another target and drop its commits:',
+            ...resets.map((c) => `  - ${c}`),
+            'Give branch.format a branch that no target in the repository uses after "@".',
+        ].join('\n'));
+    }
+    if (ownBases.length > 0) {
+        sections.push([
+            'Sync branch conflict: these targets would commit to their target branch without a pull request:',
+            ...ownBases.map((c) => `  - ${c}`),
+            'Give branch.format another branch name, or set pull_request.disabled to true to push to the target branch directly.',
+        ].join('\n'));
+    }
+    if (sections.length > 0) {
+        throw new Error(sections.join('\n'));
+    }
+};
+/**
+ * Whether a branch head may stay as it is when it has the synced content:
+ * with `force`, it must be a single commit on `base`; with `sign`, it must be
+ * verified, as every commit the action creates is.
+ */
+const canKeepHead = ({ head, base, force, sign, }) => (!force || (head.parents.length === 1 && head.parents[0] === base)) && (sign === null || head.verified);
 /**
  * Whether writing the files onto `base` and deleting the paths gives the tree
  * of `head`, read from tree listings without writing anything. Returns null
@@ -86205,31 +83793,35 @@ const commitUnlessSynced = async ({ repo, head, parent, files, deleteFiles, ...p
  * the base, closes the existing pull request, deletes the branch, and returns
  * null. Without a pull request, when the base branch already has the synced
  * content, returns null without writing anything.
+ *
+ * With `pull_request.disabled`, no pull request is looked up, opened or
+ * closed: the branch is only pushed, and left as it is when an earlier run
+ * pushed the same content. It may then be the base branch itself, which is
+ * never deleted. Without it, a branch that is the base fails before any write,
+ * and so does, in any case, a branch that is the default branch but not the
+ * base.
  */
-const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFiles, sign, }) => {
+const syncRepository = async ({ repo, name, index, config: cfg, templates, files, deleteFiles, sign, }) => {
     const id = `patterns.${index} ${name}`;
-    const branch = renderIn(`${id} - Render branch name error: `)(cfg.branch.format, {
-        prefix: cfg.branch.prefix,
-        repository: convertValidBranchName(constants/* GH_REPOSITORY */.p$),
-        index,
-    });
+    const { branch, commitMessage: message, pullRequest: prTemplates } = templates;
     (0,log/* info */.pq)('Repository', name);
     (0,log/* info */.pq)('Branch', branch);
+    // A sync branch is reset to the base before the commit, which would drop the
+    // commits of the default branch when the base is another branch.
+    if (branch === repo.defaultBranch && branch !== repo.baseBranch) {
+        throw new errors/* ContextError */.af(`${id} - Sync branch error: `, new Error(`The branch "${branch}" is the default branch of the repository, which the sync branch would reset to the base branch "${repo.baseBranch}". Give branch.format another branch name.`));
+    }
+    // A commit on the base branch lands without review, so it is pushed there
+    // only when no pull request is wanted, and never by moving the base back.
+    const toBase = branch === repo.baseBranch;
+    if (toBase && prTemplates !== null) {
+        throw new errors/* ContextError */.af(`${id} - Sync branch error: `, new Error(`The branch "${branch}" is the base branch of the repository, so the files would be committed to it without a pull request. Give branch.format another branch name, or set pull_request.disabled to true to push to the base branch directly.`));
+    }
     // Find existing PR
-    const existingPr = await repo
-        .findExistingPullRequestByBranch(branch)
-        .catch((0,errors/* rethrow */.AL)(`${id} - Find existing pull request error: `));
+    const existingPr = prTemplates === null
+        ? null
+        : await repo.findExistingPullRequestByBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Find existing pull request error: `));
     core/* debug */.Yz(`existing pull request: ${(0,log/* json */.Pq)(existingPr)}`);
-    const renderCommitMessage = renderIn(`${id} - Render commit message error: `);
-    const message = renderCommitMessage(cfg.commit.format, {
-        prefix: cfg.commit.prefix,
-        subject: renderCommitMessage(cfg.commit.subject, {
-            repository: constants/* GH_REPOSITORY */.p$,
-            index,
-        }),
-        repository: constants/* GH_REPOSITORY */.p$,
-        index,
-    });
     const commitFiles = files.map((file) => ({
         path: file.to,
         mode: file.mode,
@@ -86248,7 +83840,9 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
         parent,
         branch,
         message,
-        force: cfg.pull_request.force,
+        // With pull_request.disabled, the commit is always a child of the branch head
+        // just read, so a forced update would only drop a push made meanwhile.
+        force: prTemplates === null ? false : cfg.pull_request.force,
         sign,
         files: commitFiles,
         deleteFiles: deleteFiles.map((deleteFile) => ({
@@ -86261,6 +83855,20 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
         core/* info */.pq('If pushing to .github/workflows, make sure the github token has the "workflow" scope. See: https://github.com/wadackel/files-sync-action?tab=readme-ov-file#authentication');
         return (0,errors/* rethrow */.AL)(`${id} - Commit error: `)(e);
     });
+    // The head of the branch when it is a single commit on the base that writes
+    // exactly the synced files, as the commit of an earlier run is; otherwise null.
+    const readPushedHead = async (base) => {
+        const current = await repo.getBranch(branch).catch(checkError);
+        if (current === null) {
+            return null;
+        }
+        const head = await repo.getCommit(current.sha).catch(checkError);
+        if (!canKeepHead({ head, base, force: true, sign })) {
+            return null;
+        }
+        const synced = await hasSyncedContent({ repo, head: head.tree, base, files: commitFiles, deletePaths }).catch(checkError);
+        return synced === true ? head : null;
+    };
     // Read whether the content is already there, then commit files unless it is
     let parent;
     let commit;
@@ -86270,7 +83878,9 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
         (0,log/* info */.pq)('Existing Pull Request', existingPr.html_url);
         (0,log/* info */.pq)('Branch SHA', parent);
         const head = await repo.getCommit(existingPr.head.sha).catch(checkError);
-        const keptHead = canKeepHead({ head, pr: existingPr, force: cfg.pull_request.force, sign }) ? head : null;
+        const keptHead = canKeepHead({ head, base: existingPr.base.sha, force: cfg.pull_request.force, sign })
+            ? head
+            : null;
         const synced = keptHead !== null &&
             (await hasSyncedContent({
                 repo,
@@ -86294,10 +83904,30 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
             return null;
         }
         logTruncated(synced);
-        const b = await repo.createBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Create branch error: `));
-        parent = b.sha;
-        (0,log/* info */.pq)('Branch SHA', parent);
-        ({ commit, created } = await commitOnto(parent, null));
+        if (toBase) {
+            // The base is its own head: a tree it already has gets no commit.
+            parent = base.sha;
+            (0,log/* info */.pq)('Branch SHA', parent);
+            const head = await repo.getCommit(base.sha).catch(checkError);
+            ({ commit, created } = await commitOnto(parent, head));
+        }
+        else {
+            // Without a pull request to compare with, a branch pushed by an earlier
+            // run would get a new commit on every run, each one starting the push
+            // workflows of the repository.
+            const pushedHead = prTemplates === null ? await readPushedHead(base.sha) : null;
+            if (pushedHead !== null) {
+                parent = base.sha;
+                (0,log/* info */.pq)('Branch SHA', pushedHead.sha);
+                ({ commit, created } = { commit: pushedHead, created: false });
+            }
+            else {
+                const b = await repo.createBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Create branch error: `));
+                parent = b.sha;
+                (0,log/* info */.pq)('Branch SHA', parent);
+                ({ commit, created } = await commitOnto(parent, null));
+            }
+        }
     }
     core/* debug */.Yz(`commit: ${(0,log/* json */.Pq)(commit)}`);
     (0,log/* info */.pq)('Commit SHA', commit.sha);
@@ -86305,7 +83935,14 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
         (0,log/* info */.pq)('Commit', `"${commit.message}"`);
     }
     else {
-        (0,log/* info */.pq)('Commit', 'Skipped — the pull request branch already has the synced content.');
+        let kept = 'pull request';
+        if (toBase) {
+            kept = 'base';
+        }
+        else if (prTemplates === null) {
+            kept = 'sync';
+        }
+        (0,log/* info */.pq)('Commit', `Skipped — the ${kept} branch already has the synced content.`);
     }
     const diff = await repo
         .compareCommits(existingPr !== null ? existingPr.base.sha : parent, commit.sha)
@@ -86319,32 +83956,29 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
             await repo.closePullRequest(existingPr.number).catch((0,errors/* rethrow */.AL)(`${id} - Close pull request error: `));
             core/* debug */.Yz(`${name}: #${existingPr.number} closed`);
         }
-        await repo.deleteBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Delete branch error: `));
-        core/* debug */.Yz(`${name}: branch "${branch}" deleted`);
+        if (!toBase) {
+            await repo.deleteBranch(branch).catch((0,errors/* rethrow */.AL)(`${id} - Delete branch error: `));
+            core/* debug */.Yz(`${name}: branch "${branch}" deleted`);
+        }
         return null;
     }
+    const syncedFiles = diff.map((d) => d.filename);
+    if (prTemplates === null) {
+        (0,log/* info */.pq)('Pull Request', 'None — pull_request.disabled is true, so the branch is only pushed.');
+        (0,log/* info */.pq)('Status', 'Complete');
+        return { pullRequestUrl: null, syncedFiles };
+    }
     // Create Pull Request
-    const renderPullRequest = renderIn(`${id} - Render pull request error: `);
-    const pr = await repo
-        .createOrUpdatePullRequest({
-        number: existingPr?.number ?? null,
-        title: renderPullRequest(cfg.pull_request.title, {
-            repository: constants/* GH_REPOSITORY */.p$,
-            index,
-        }),
-        body: renderPullRequest([cfg.pull_request.body, constants/* PR_FOOTER */.lz].join('\n'), {
-            github: constants/* GH_SERVER */.Ad,
-            repository: constants/* GH_REPOSITORY */.p$,
-            workflow: constants/* GH_WORKFLOW */.E_,
-            run: {
-                id: constants/* GH_RUN_ID */.Yv,
-                number: constants/* GH_RUN_NUMBER */._c,
-                url: `${constants/* GH_SERVER */.Ad}/${constants/* GH_REPOSITORY */.p$}/actions/runs/${constants/* GH_RUN_ID */.Yv}`,
-            },
+    const sources = new Map(files.map((f) => [f.to, f.from]));
+    let body;
+    try {
+        body = prTemplates.renderBody({
             changes: diff
                 .filter((d) => d.status !== 'removed')
                 .map((d) => ({
-                from: files.find((f) => f.to === d.filename)?.from,
+                // A path from an earlier run, kept on the head by `force: false`, has
+                // no source in this run's files; its own path stands in for one.
+                from: sources.get(d.filename) ?? d.filename,
                 to: d.filename,
             })),
             deleted: diff
@@ -86352,8 +83986,20 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
                 .map((d) => ({
                 path: d.filename,
             })),
-            index,
-        }),
+        });
+    }
+    catch (e) {
+        throw new errors/* ContextError */.af(`${id} - Render pull request error: `, e);
+    }
+    const fitted = fitPullRequestBody(body);
+    if (fitted.omittedLines > 0) {
+        core/* warning */.$e(`${id}: the pull request body has ${body.length} characters, over the ${PULL_REQUEST_BODY_LIMIT} kept to stay within the size GitHub allows, so its last ${fitted.omittedLines} lines are not shown.`);
+    }
+    const pr = await repo
+        .createOrUpdatePullRequest({
+        number: existingPr?.number ?? null,
+        title: prTemplates.title,
+        body: fitted.body,
         branch,
     })
         .catch((0,errors/* rethrow */.AL)(`${id} - Create(Update) pull request error: `));
@@ -86390,34 +84036,13 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
     // Merge
     const mergeCfg = cfg.pull_request.merge;
     if (mergeCfg.mode !== 'disabled') {
-        // Prepare message
-        let commitHeadline = null;
-        let commitBody = null;
-        const cc = mergeCfg.commit;
-        if (cc.format) {
-            const renderMergeMessage = renderIn(`${id} - Render merge commit message error: `);
-            const message = renderMergeMessage(cc.format, {
-                prefix: cc.prefix ?? '',
-                subject: cc.subject
-                    ? renderMergeMessage(cc.subject, {
-                        repository: constants/* GH_REPOSITORY */.p$,
-                        index,
-                    })
-                    : '',
-                repository: constants/* GH_REPOSITORY */.p$,
-                index,
-            });
-            // Merge commit specifically needs headline to be separate
-            ({ headline: commitHeadline, body: commitBody } = splitCommitMessage(message));
-        }
-        // Run merge
         const mergeRes = await repo
             .mergePullRequest({
             number: pr.number,
             mode: mergeCfg.mode,
             strategy: mergeCfg.strategy,
-            commitHeadline,
-            commitBody,
+            commitHeadline: prTemplates.mergeCommit?.headline ?? null,
+            commitBody: prTemplates.mergeCommit?.body ?? null,
         })
             .catch((0,errors/* rethrow */.AL)(`${id} - PR merge error: `));
         (0,log/* info */.pq)('Pull Request Merge', mergeRes);
@@ -86429,7 +84054,7 @@ const syncRepository = async ({ repo, name, index, config: cfg, files, deleteFil
     (0,log/* info */.pq)('Status', 'Complete');
     return {
         pullRequestUrl: pr.html_url,
-        syncedFiles: diff.map((d) => d.filename),
+        syncedFiles,
     };
 };
 const createFailureControl = ({ continueOnFailure, pause }) => {
@@ -86701,13 +84326,6 @@ module.exports = __WEBPACK_EXTERNAL_createRequire(import.meta.url)("path");
 /***/ ((module) => {
 
 module.exports = __WEBPACK_EXTERNAL_createRequire(import.meta.url)("process");
-
-/***/ }),
-
-/***/ 2203:
-/***/ ((module) => {
-
-module.exports = __WEBPACK_EXTERNAL_createRequire(import.meta.url)("stream");
 
 /***/ }),
 

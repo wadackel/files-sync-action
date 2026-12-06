@@ -61,9 +61,21 @@ export const settingsConfigSchema = z
   .partial();
 export type SettingsConfig = z.infer<typeof settingsConfigSchema>;
 
+// An empty `to` or one ending with "/" is valid for a directory and is checked
+// per file once directories are expanded; an absolute path is never valid.
+const fromPathSchema = z
+  .string()
+  .refine((p) => !path.isAbsolute(p), { message: 'must be a path relative to the workspace, not an absolute path' });
+const toPathSchema = z.string().refine((p) => !path.posix.isAbsolute(p), {
+  message: 'must be a path relative to the root of the target repository, not an absolute path',
+});
+const filePathSchema = z.string().refine((p) => !path.isAbsolute(p) && !path.posix.isAbsolute(p), {
+  message: 'must be a relative path, not an absolute path',
+});
+
 export const fileConfigSchema = z.object({
-  from: z.string(),
-  to: z.string(),
+  from: fromPathSchema,
+  to: toPathSchema,
   exclude: z.array(z.string()).optional(),
 });
 export type FileConfig = z.infer<typeof fileConfigSchema>;
@@ -77,10 +89,37 @@ export type DeleteFileConfig = z.infer<typeof deleteFileConfigSchema>;
 export const templateConfigSchema = z.record(z.string(), z.any());
 export type TemplateConfig = z.infer<typeof templateConfigSchema>;
 
+export type RepositoryName = {
+  owner: string;
+  repo: string;
+  /** The branch after `@`, or undefined for the repository's default branch. */
+  branch: string | undefined;
+};
+
+export const REPOSITORY_NAME_FORMAT = '"owner/repo" or "owner/repo@branch"';
+
+/**
+ * Splits `owner/repo` or `owner/repo@branch` (the branch may contain `/`).
+ * Returns undefined for any other shape, such as extra path segments, a
+ * second `@` or an empty part.
+ */
+export const parseRepositoryName = (name: string): RepositoryName | undefined => {
+  const [fullName = '', branch, ...restOfName] = name.split('@');
+  const [owner, repo, ...extraSegments] = fullName.split('/');
+  if (!owner || !repo || extraSegments.length > 0 || restOfName.length > 0 || branch === '') {
+    return undefined;
+  }
+  return { owner, repo, branch };
+};
+
+const repositoryNameSchema = z.string().refine((name) => parseRepositoryName(name) !== undefined, {
+  error: (issue) => `must be in the ${REPOSITORY_NAME_FORMAT} format, not "${String(issue.input)}"`,
+});
+
 export const patternConfigSchema = z.object({
-  files: z.array(z.union([z.string(), fileConfigSchema])),
+  files: z.array(z.union([filePathSchema, fileConfigSchema])),
   delete_files: z.array(z.union([z.string(), deleteFileConfigSchema])).optional(),
-  repositories: z.array(z.string()),
+  repositories: z.array(repositoryNameSchema),
   commit: commitConfigSchema.optional(),
   branch: branchConfigSchema.optional(),
   pull_request: pullRequestConfigSchema.optional(),
@@ -95,27 +134,38 @@ export const configSchema = z.object({
 export type Config = z.infer<typeof configSchema>;
 
 // Loader
-export const loadConfig = async (filepath: string): Promise<Config> => {
-  const raw = await (async () => {
-    try {
-      return await fs.readFile(filepath, 'utf8');
-    } catch (e) {
-      // Try loading alternative extensions.
-      const parts = path.parse(filepath);
-      let ext = '';
-      switch (parts.ext) {
-        case '.yml':
-          ext = '.yaml';
-          break;
-        case '.yaml':
-          ext = '.yml';
-          break;
-        default:
-          throw e;
-      }
-      return await fs.readFile(path.join(parts.dir, parts.name + ext), 'utf8');
+const isNotFound = (e: unknown) => e instanceof Error && (e as NodeJS.ErrnoException).code === 'ENOENT';
+
+/** The same path with the other YAML extension, or undefined when it has neither. */
+const alternativePath = (filepath: string): string | undefined => {
+  const parts = path.parse(filepath);
+  const ext = { '.yml': '.yaml', '.yaml': '.yml' }[parts.ext];
+  return ext === undefined ? undefined : path.join(parts.dir, parts.name + ext);
+};
+
+// Only a missing file falls back to the other extension: any other error is
+// about the configured file, and the fallback's ENOENT would hide it.
+const readConfigFile = async (filepath: string): Promise<string> => {
+  try {
+    return await fs.readFile(filepath, 'utf8');
+  } catch (e) {
+    const alternative = alternativePath(filepath);
+    if (!isNotFound(e) || alternative === undefined) {
+      throw e;
     }
-  })();
+    try {
+      return await fs.readFile(alternative, 'utf8');
+    } catch (e2) {
+      if (isNotFound(e2)) {
+        throw new Error(`file not found (also tried ${alternative})`);
+      }
+      throw e2;
+    }
+  }
+};
+
+export const loadConfig = async (filepath: string): Promise<Config> => {
+  const raw = await readConfigFile(filepath);
   const yaml = YAML.parse(raw) as unknown;
   const result = configSchema.safeParse(yaml);
   if (!result.success) {

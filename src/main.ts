@@ -1,17 +1,23 @@
-import * as fs from 'node:fs/promises';
-import * as path from 'node:path';
 import * as core from '@actions/core';
-import ejs from 'ejs';
-import glob from 'fast-glob';
-import mm from 'micromatch';
-import { loadConfig, type Config } from './config.js';
-import { defaultFile, defaultDeleteFile } from './constants.js';
+import { loadConfig, type Config, type PatternConfig } from './config.js';
+import { defaultDeleteFile } from './constants.js';
 import { ContextError, rethrow } from './errors.js';
-import { createGitHub } from './github.js';
+import { createGitHub, type GitHub } from './github.js';
 import { getInputs } from './inputs.js';
 import { json, logFailure } from './log.js';
+import { resolveFiles } from './resolve.js';
 import { loadCommitSignature, type CommitSignature } from './signing.js';
-import { createFailureControl, resolveEntryConfig, syncRepository } from './sync.js';
+import {
+  checkSyncBranches,
+  createFailureControl,
+  renderPatternTemplates,
+  resolveEntryConfig,
+  syncRepository,
+  uniqueRepositories,
+  type EntryConfig,
+  type PatternTemplates,
+  type SyncFile,
+} from './sync.js';
 
 // Pause applied after a repository fails, before moving on to the next one.
 const FAILURE_PAUSE_MS = 10_000;
@@ -23,8 +29,10 @@ const run = async (): Promise<number> => {
   const inputs = getInputs();
 
   let sign: CommitSignature | null;
+  let github: GitHub;
   try {
     sign = await loadCommitSignature(inputs);
+    github = createGitHub(inputs);
   } catch (e) {
     logFailure(e, core.setFailed);
     return 1;
@@ -38,93 +46,68 @@ const run = async (): Promise<number> => {
   try {
     config = await loadConfig(inputs.config_file);
   } catch (e) {
-    logFailure(new ContextError(`Load config error: ${inputs.config_file}#`, e), core.setFailed);
+    logFailure(new ContextError(`Load config error: ${inputs.config_file}: `, e), core.setFailed);
     return 1;
   }
   core.debug(`config: ${json(config)}`);
 
   const settings = config.settings;
-  const github = createGitHub(inputs);
   const prUrls = new Set<string>();
   const syncedFiles = new Set<string>();
 
-  const control = createFailureControl({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
-
-  for (const [i, entry] of config.patterns.entries()) {
-    core.info('	');
-
-    const cfg = resolveEntryConfig(settings, entry);
-
-    core.debug(`patterns.${i} - merged config: ${json(cfg)}`);
-
-    // Resolve files. Promise.all would report whichever file fails first in
-    // time, so the reported entry would depend on I/O timing; the first failing
-    // entry in config order is reported instead.
-    const resolved = await Promise.allSettled(
-      entry.files.map(async (f, j) => {
-        const id = `patterns.${i}.files.${j}`;
-
-        try {
-          const file =
-            typeof f === 'string'
-              ? {
-                  ...defaultFile,
-                  from: f,
-                  to: f,
-                }
-              : {
-                  ...f,
-                  exclude: f.exclude ?? defaultFile.exclude,
-                };
-
-          const filepath = path.resolve(cwd, file.from);
-          const stat = await fs.stat(filepath);
-          let paths: [from: string, to: string][];
-
-          if (stat.isDirectory()) {
-            const list = await glob('**/*', {
-              absolute: false,
-              onlyFiles: true,
-              cwd: path.join(cwd, file.from),
-            });
-            paths = list.map((p) => [path.join(file.from, p), path.join(file.to, p)]);
-            if (file.exclude.length > 0) {
-              paths = paths.filter(([from]) => file.exclude.every((e) => !mm.isMatch(from, path.join(file.from, e))));
-            }
-          } else {
-            paths = [[file.from, file.to]];
-            if (file.exclude.length > 0) {
-              core.warning(`${id} - "exclude" specified for "${file.from}" was ignored because it is a single file.`);
-            }
-          }
-
-          return await Promise.all(
-            paths.map(async ([from, to]) => {
-              const fpath = path.join(cwd, from);
-              const raw = await fs.readFile(fpath, 'utf8');
-              const stat = await fs.stat(fpath);
-              const mode = (stat.mode & fs.constants.S_IXUSR) !== 0 ? '100755' : '100644';
-              const content = entry.template !== undefined ? ejs.render(raw, entry.template) : raw;
-              return {
-                from,
-                to,
-                mode,
-                content,
-              } as const;
-            }),
-          );
-        } catch (reason) {
-          throw new ContextError(`${id} - File resolve error: `, reason);
-        }
-      }),
+  let patterns: {
+    entry: PatternConfig;
+    cfg: EntryConfig;
+    templates: PatternTemplates;
+    repositories: string[];
+    files: SyncFile[];
+  }[];
+  try {
+    const rendered = config.patterns.map((entry, index) => {
+      const cfg = resolveEntryConfig(settings, entry);
+      return {
+        entry,
+        cfg,
+        templates: renderPatternTemplates({ config: cfg, index }),
+        repositories: uniqueRepositories({
+          index,
+          repositories: entry.repositories,
+          warn: (message) => core.warning(message),
+        }),
+      };
+    });
+    checkSyncBranches(
+      rendered.flatMap(({ repositories, cfg, templates: { branch } }, index) =>
+        repositories.map((name) => ({ index, name, branch, disabled: cfg.pull_request.disabled })),
+      ),
     );
 
-    const failed = resolved.find((r) => r.status === 'rejected');
-    if (failed !== undefined) {
-      logFailure(failed.reason, core.setFailed);
-      return 1;
+    // Resolved here rather than in the loop below: a missing file, an invalid
+    // `to` or a broken file template in a later pattern would otherwise end the
+    // run after earlier patterns had written, and a retry fails the same way.
+    // One pattern at a time, so the reported entry is the first in config order.
+    patterns = [];
+    for (const [index, pattern] of rendered.entries()) {
+      const files = await resolveFiles({
+        cwd,
+        index,
+        files: pattern.entry.files,
+        template: pattern.entry.template,
+        warn: (message) => core.warning(message),
+      });
+      patterns.push({ ...pattern, files });
     }
-    const files = resolved.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+  } catch (e) {
+    logFailure(e, core.setFailed);
+    return 1;
+  }
+
+  const control = createFailureControl({ continueOnFailure, pause: () => sleep(FAILURE_PAUSE_MS) });
+
+  for (const [i, { entry, cfg, templates, repositories, files }] of patterns.entries()) {
+    core.info('	');
+
+    core.debug(`patterns.${i} - merged config: ${json(cfg)}`);
 
     core.debug(`patterns.${i} - files:`);
     for (const file of files) {
@@ -155,7 +138,7 @@ const run = async (): Promise<number> => {
       core.debug(`  - delete "${deleteFile.path}" of type "${deleteFile.type}"`);
     }
 
-    for (const name of entry.repositories) {
+    for (const name of repositories) {
       core.info('	');
 
       const sync = async (): Promise<void> => {
@@ -163,9 +146,20 @@ const run = async (): Promise<number> => {
           .initializeRepository(name)
           .catch(rethrow(`patterns.${i} ${name} - Repository initializing error: `));
 
-        const result = await syncRepository({ repo, name, index: i, config: cfg, files, deleteFiles, sign });
+        const result = await syncRepository({
+          repo,
+          name,
+          index: i,
+          config: cfg,
+          templates,
+          files,
+          deleteFiles,
+          sign,
+        });
         if (result !== null) {
-          prUrls.add(result.pullRequestUrl);
+          if (result.pullRequestUrl !== null) {
+            prUrls.add(result.pullRequestUrl);
+          }
           for (const filename of result.syncedFiles) {
             syncedFiles.add(filename);
           }

@@ -78,29 +78,32 @@ This ensures consistency and accessibility for international contributors.
 
 The main execution flow:
 
-1. **Load Signing Key**: When the `gpg_*` inputs are set, read, decrypt and check the GPG key (`loadCommitSignature()` in `src/signing.ts`), failing before any repository is touched
+1. **Load Signing Key**: When the `gpg_*` inputs are set, read, decrypt and check the GPG key (`loadCommitSignature()` in `src/signing.ts`), and create the GitHub client (`createGitHub()` in `src/github.ts`), failing before any repository is touched
 2. **Load Configuration**: Parse `.github/files-sync-config.yaml` (or custom path) using Zod schemas
-3. **Process Patterns**: Iterate through each pattern in the configuration
-4. **Resolve Files**: Expand file/directory paths, apply exclusions, optionally render with EJS templates
-5. **Repository Operations**: For each target repository (`syncRepository()` in `src/sync.ts`):
+3. **Render Templates and Check Sync Branches**: Drop, with a warning, a repository listed again in the same pattern (`uniqueRepositories()`), render each pattern's branch name, commit message, PR title and merge commit message, and compile and check its PR body (`renderPatternTemplates()`; the PR templates are skipped with `pull_request.disabled`), and fail, before any repository is touched, on a template error or when two targets would use the same branch in one repository (`checkSyncBranches()` in `src/sync.ts`), since they would share one PR and overwrite each other's commits, or when a target's branch is another target's branch after `@`, which its reset would drop, or its own branch after `@` without `pull_request.disabled`, which would commit to it without a PR
+4. **Resolve Files**: For every pattern, in config order and before any repository is touched, expand file/directory paths, apply exclusions, optionally render with EJS templates (`resolveFiles()` in `src/resolve.ts`); a missing file, an invalid `to`, a symbolic link cycle or a template error fails the run here, whatever `continue_on_failure` says, so a later pattern cannot fail after earlier ones wrote
+5. **Process Patterns**: Iterate through each pattern in the configuration
+6. **Repository Operations**: For each target repository (`syncRepository()` in `src/sync.ts`):
    - Initialize repository
-   - Find existing PR
+   - Fail when the branch is the base branch (`GitHubRepository.baseBranch`), unless `pull_request.disabled` is true; then the files are committed onto the base without moving it back (`force: false`) and the base is never deleted. Fail, with or without `pull_request.disabled`, when the branch is the default branch (`GitHubRepository.defaultBranch`) but not the base
+   - Find existing PR (skipped with `pull_request.disabled`, which pushes the branch only and sends no PR request)
    - Read whether the PR head (or, without a PR, the base branch) already has the synced content, comparing Git blob SHAs and modes from tree listings (`src/tree.ts`); without a PR and with the content there, stop without writing anything
-   - Create the branch when there is no PR
+   - Create the branch when there is no PR (with `pull_request.disabled`, the branch is kept without any write when it is still the single sync commit on the base, with the same files, that an earlier run pushed, and verified with GPG signing)
    - Commit files (force mode overwrites from base, otherwise from head), unless the existing PR head already has the synced content
-   - Compare commits to detect changes
-   - Create/update PR, add labels/reviewers/assignees
+   - List the changed paths (`compareCommits()`): the merge base comes from the compare endpoint, and the paths from recursive listings of the trees of the merge base and the commit (level by level, only where subtree SHAs differ, when GitHub cuts one short), since the compare file list shows a delete paired with an add as one rename and stops at 300 files
+   - Create/update PR, cutting a rendered body over 60,000 characters at a line break (`fitPullRequestBody()`) since GitHub rejects one over 65,536; add labels/reviewers/assignees
    - Optionally merge PR based on merge configuration
-6. **Output**: Return PR URLs and synced file list
+7. **Output**: Return PR URLs and synced file list
 
 ### Key Modules
 
-- **src/config.ts**: Zod schemas for configuration validation. Defines `Config`, `PatternConfig`, `SettingsConfig`, and related types
-- **src/github.ts**: GitHub API wrapper using Octokit. Returns `GitHubRepository` interface with methods for branches, commits, PRs, and merging
-- **src/octokit.ts**: `createOctokit()` builds the Octokit used by `src/github.ts`, with a `request` hook that retries each request after a dropped connection or a 5xx response and waits out primary, secondary and GraphQL rate limits with a warning; a request that runs out of retries fails with its original error
+- **src/config.ts**: Zod schemas for configuration validation. Defines `Config`, `PatternConfig`, `SettingsConfig`, and related types. `parseRepositoryName()` splits a `repositories` entry into `{ owner, repo, branch }`; the schema rejects any entry it cannot split, so a bad entry fails at config load. `loadConfig()` falls back to the other YAML extension (`.yml`/`.yaml`) only when the configured file is missing
+- **src/github.ts**: GitHub API wrapper using Octokit. Returns `GitHubRepository` interface with methods for branches, commits, PRs, and merging, and the `baseBranch` (the branch after `@`, or the default branch) and `defaultBranch` read when the repository is initialized. File contents are `Buffer`s: `createTree()` writes valid UTF-8 without NUL bytes inline and anything else as base64 blobs. `createGitHub()` rejects, at startup, a `github_api_url` that is not an http or https URL or holds a user name or password. Since the request layer sends a write again after a 5xx or a lost response, also when GitHub had applied it, a PR create, a ref create or delete, and a merge mutation that fail count as done when the state read afterwards shows their effect (the open PR from the branch to the base, the ref that exists or reads as missing, the merged PR or its auto-merge request). `createBranch()` creates the ref only when, after updating it failed, the ref reads as missing (404); otherwise it rejects with the error of the update
+- **src/octokit.ts**: `createOctokit()` builds the Octokit used by `src/github.ts`, with a `request` hook that retries each request after a dropped connection or a 5xx response and waits out primary, secondary and GraphQL rate limits with a warning; a request that runs out of retries fails with its original error, or, when its response is still cut short, with an error that names the request
 - **src/inputs.ts**: GitHub Actions input parsing and validation
 - **src/signing.ts**: `loadCommitSignature()` checks the `gpg_*` inputs at startup, masks the key and passphrase, and decrypts the key once; `buildCommitSignature()` signs each commit with it
-- **src/sync.ts**: `syncRepository()` synchronizes one repository through a `GitHubRepository`, and `createFailureControl()` stops the run at a failure or, with `continue_on_failure`, retries failed repositories once at the end
+- **src/sync.ts**: `uniqueRepositories()` drops the repeated repositories of a pattern, `renderPatternTemplates()` renders a pattern's templates before any write (the PR body, which needs the changes, is compiled and checked there and rendered after the compare), and `checkSyncBranches()` rejects two targets that share a branch in one repository, a target whose branch is another target's branch after `@`, and one whose branch is its own branch after `@` without `pull_request.disabled`; `syncRepository()` synchronizes one repository through a `GitHubRepository`, and `createFailureControl()` stops the run at a failure or, with `continue_on_failure`, retries failed repositories once at the end
+- **src/resolve.ts**: `resolveFiles()` reads the files of one pattern: normalizes `from` and `to`, expands directories (following symbolic links and failing on a link cycle), applies `exclude` relative to `from`, rejects a `to` that cannot be a file in a Git tree, and renders templates. Of entries that share a `to` (a directory expansion included), the later in config order wins, with a warning
 - **src/tree.ts**: Compares files with a tree listing without writing: `gitBlobSha()`, `hasFiles()` and `hasSameOtherFiles()`
 - **src/errors.ts**: `ContextError` for adding context to an error, and `formatError` for the failure log
 - **src/log.ts**: Log helpers shared by `src/main.ts` and `src/sync.ts`, including `logFailure()`
@@ -142,13 +145,13 @@ Files can be specified as:
 - Simple string: `"tsconfig.json"` (from and to are the same)
 - Detailed object: `{ from: "workflows/ci.yaml", to: ".github/workflows/ci.yaml", exclude: ["*.txt"] }`
 
-Directories are expanded using `fast-glob` and exclusions use `micromatch` patterns.
+Directories are expanded by `resolveFiles()` in `src/resolve.ts`, and exclusions use `micromatch` patterns matched against the path relative to `from`. Absolute `from` and `to` paths are rejected by the config schema in `src/config.ts`.
 
 ### EJS Templates
 
 Templates are applied to:
 
-- File contents (if `template` object is provided in pattern)
+- File contents (if `template` object is provided in pattern), only of files that are valid UTF-8; other files, such as images, are synced byte for byte
 - Commit messages (`commit.format`, `commit.subject`)
 - Branch names (`branch.format`)
 - PR title and body (`pull_request.title`, `pull_request.body`)
@@ -182,10 +185,14 @@ Tests use Vitest. The test suite covers:
 
 - Utility functions (src/utils.test.ts)
 - Failure log formatting (src/errors.test.ts)
+- Resolving the files of a pattern against a temporary directory: `./` paths, `exclude`, symbolic links and their cycles, invalid `to` paths, entries sharing a `to`, files that are not valid UTF-8, template errors naming the file (src/resolve.test.ts)
 - Checking the signing inputs and signing commits with generated keys (src/signing.test.ts)
 - Retrying requests and waiting out rate limits against a fake `fetch` (src/octokit.test.ts)
-- Synchronizing one repository against a fake `GitHubRepository`, or against a fake GitHub REST API where its answers matter (such as the 404 for a listing of the empty tree), and continuing or retrying after a failure (src/sync.test.ts)
-- Configuration parsing and validation
+- Rejecting a `github_api_url` that is not an http or https URL or holds credentials (src/github.test.ts)
+- Merging a pull request against a fake GitHub GraphQL API: waiting while GitHub has not worked out whether it can be merged, and replacing an outdated auto-merge request (src/github.test.ts)
+- Writes GitHub applied but answered with a 5xx, a dropped connection or a response cut short, through the retries of `createOctokit()` against a fake GitHub API that keeps refs and pull requests, and the failed update of an existing branch (src/github.test.ts)
+- Synchronizing one repository against a fake `GitHubRepository`, or against a fake GitHub REST API where its answers matter (such as the 404 for a listing of the empty tree), dropping repeated repositories, rendering a pattern's templates and failing on a template error before any write, rejecting two targets that share a branch or a branch another target syncs into, pushing only with `pull_request.disabled` (directly onto the base, and keeping a branch an earlier run pushed), failing on a branch that is the base or the default branch, and continuing or retrying after a failure (src/sync.test.ts)
+- Configuration parsing and validation: `repositories` entries and the config file fallback (src/config.test.ts)
 - E2E tests run in GitHub Actions (see .github/workflows/e2e.yaml)
 
 ## Code Generation

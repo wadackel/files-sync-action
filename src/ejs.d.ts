@@ -3,6 +3,7 @@
 declare module 'ejs' {
   const ejs: {
     render(template: string, data?: Record<string, unknown>): string;
+    compile(template: string): (data?: Record<string, unknown>) => string;
   };
   export default ejs;
 }

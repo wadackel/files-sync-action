@@ -24,7 +24,7 @@ inputs:
   gpg_passphrase:
     description: 'Passphrase of the GPG private key. Required only when the key is encrypted; ignored with a warning otherwise.'
   continue_on_failure:
-    description: 'When `true`, a repository that fails to sync does not stop the run: the action moves on to the next repository and retries the failed ones once at the end. When `false`, the run stops at the first failure.'
+    description: 'When `true`, a repository that fails to sync does not stop the run: the action moves on to the next repository and retries the failed ones once at the end. A repository that cannot be read is left out without a retry and fails the run at the end. When `false`, the run stops at the first failure.'
     default: 'false'
 
 outputs:

@@ -114,6 +114,8 @@ export enum MergeResult {
 export type GitHubRepository = {
   owner: string;
   name: string;
+  /** `owner/repo` as GitHub answers it: the current name of a renamed or transferred repository. */
+  fullName: string;
   /** The branch pull requests are opened against: the branch after `@` in the repository name, or the default branch. */
   baseBranch: string;
   /** The repository's default branch, which is also `baseBranch` unless the repository name has `@`. */
@@ -494,6 +496,7 @@ export const createGitHubRepository = async ({
   return {
     owner: defaults.owner,
     name: defaults.repo,
+    fullName: repo.full_name,
     baseBranch: targetBranch,
     defaultBranch: repo.default_branch,
 

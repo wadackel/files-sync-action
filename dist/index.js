@@ -56110,9 +56110,8 @@ const commitUnlessSynced = async ({ repo, head, parent, files, deleteFiles, ...p
  * With `pull_request.disabled`, no pull request is looked up, opened or
  * closed: the branch is only pushed, and left as it is when an earlier run
  * pushed the same content. It may then be the base branch itself, which is
- * never deleted. Without it, a branch that is the base fails before any write,
- * and so does, in any case, a branch that is the default branch but not the
- * base.
+ * never deleted. Which branch a target may use is checked before any write,
+ * by `checkTargets()`, which alone makes the `CheckedTarget` this takes.
  */
 const syncRepository = async ({ target: { repo, name, index, toBase }, config: cfg, templates, files, deleteFiles, sign, }) => {
     const id = `patterns.${index} ${name}`;

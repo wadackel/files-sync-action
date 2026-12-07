@@ -1,11 +1,16 @@
 import { getOctokit } from '@actions/github';
+import { createHash } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { formatError, formatErrorLog } from './errors.js';
 import {
   createGitHub,
   createGitHubRepository,
   MergeResult,
+  type Commit,
+  type GitHubRepository,
   type GitHubRepositoryMergePullRequestParams,
+  type GitHubRepositoryWrites,
+  type PullRequest,
 } from './github.js';
 import type { Inputs } from './inputs.js';
 import { createOctokit } from './octokit.js';
@@ -315,13 +320,17 @@ type FakePullRequest = {
   number: number;
   head: string;
   base?: string;
-  state: 'OPEN' | 'MERGED';
+  state: 'OPEN' | 'MERGED' | 'CLOSED';
   autoMerge: string | null;
 };
 
 // The fields of the request bodies the fake reads.
 type RequestBody = {
   sha?: string;
+  force?: boolean;
+  tree?: string;
+  parents?: string[];
+  state?: string;
   ref?: string;
   head?: string;
   base?: string;
@@ -342,7 +351,12 @@ const statefulRepository = async ({
   pulls?: FakePullRequest[];
   faults?: Record<string, Fault[]>;
 }) => {
-  const state = { refs: new Map(Object.entries({ main: 'base-sha', ...refs })), pulls: [...pulls] };
+  const state = {
+    refs: new Map(Object.entries({ main: 'base-sha', ...refs })),
+    pulls: [...pulls],
+    // The parent of each commit created through the fake.
+    parents: new Map<string, string>(),
+  };
   const requests: string[] = [];
   const json = (status: number, body: unknown) =>
     new Response(status === 204 ? null : JSON.stringify(body), {
@@ -379,6 +393,10 @@ const statefulRepository = async ({
     }
     if (method === 'PATCH' && (m = /^\/repos\/owner\/repo\/git\/refs\/heads\/(.+)$/.exec(path))) {
       if (!state.refs.has(m[1]!)) return failure(422, 'Reference does not exist');
+      const current = state.refs.get(m[1]!);
+      if (body.force === false && body.sha !== current && state.parents.get(body.sha!) !== current) {
+        return failure(422, 'Update is not a fast forward');
+      }
       state.refs.set(m[1]!, body.sha!);
       return json(200, { object: { sha: body.sha } });
     }
@@ -391,6 +409,32 @@ const statefulRepository = async ({
     if (method === 'DELETE' && (m = /^\/repos\/owner\/repo\/git\/refs\/heads\/(.+)$/.exec(path))) {
       if (!state.refs.delete(m[1]!)) return failure(422, 'Reference does not exist');
       return json(204, null);
+    }
+    if (method === 'POST' && path === `${R}/git/trees`) {
+      // Trees are addressed by their content, so the same request gives the same SHA.
+      return json(201, { sha: `tree-${createHash('sha1').update(JSON.stringify(body)).digest('hex')}`, tree: [] });
+    }
+    if (method === 'POST' && path === `${R}/git/commits`) {
+      const sha = `commit-${state.parents.size + 1}`;
+      state.parents.set(sha, body.parents![0]!);
+      return json(201, {
+        sha,
+        message: 'm',
+        tree: { sha: body.tree },
+        parents: [{ sha: body.parents![0] }],
+        verification: null,
+      });
+    }
+    if (method === 'PATCH' && (m = /^\/repos\/owner\/repo\/pulls\/(\d+)$/.exec(path))) {
+      const pr = state.pulls[Number(m[1]) - 1]!;
+      if (body.state === 'closed') pr.state = 'CLOSED';
+      return json(200, prJson(pr));
+    }
+    if (method === 'POST' && (m = /^\/repos\/owner\/repo\/issues\/(\d+)\/(labels|assignees)$/.exec(path))) {
+      return json(m[2] === 'labels' ? 200 : 201, m[2] === 'labels' ? [] : {});
+    }
+    if (method === 'POST' && (m = /^\/repos\/owner\/repo\/pulls\/(\d+)\/requested_reviewers$/.exec(path))) {
+      return json(201, prJson(state.pulls[Number(m[1]) - 1]!));
     }
     if (method === 'GET' && path === `${R}/pulls`) {
       const base = search.get('base');
@@ -553,18 +597,6 @@ test('rejects with the failed create of a branch that still does not exist', asy
   );
 });
 
-test('takes a branch whose delete GitHub applied before a 502 response as deleted', async () => {
-  const fake = await statefulRepository({
-    refs: { [BRANCH]: 'head-sha' },
-    faults: { [`DELETE ${REF}`]: ['applied-then-502'] },
-  });
-
-  await fake.repo.deleteBranch(BRANCH);
-
-  expect(fake.writes()).toEqual([`DELETE ${REF}`, `DELETE ${REF}`]);
-  expect(fake.state.refs.has(BRANCH)).toBe(false);
-});
-
 test('rejects with a failed delete of a branch', async () => {
   const fake = await statefulRepository({
     refs: { [BRANCH]: 'head-sha' },
@@ -579,8 +611,6 @@ test('rejects with a failed delete of a branch', async () => {
 const openPullRequest = { title: 'Sync', body: 'body', number: null, branch: BRANCH };
 
 test.each([
-  // The retry gets a 422.
-  ['a 502 response', ['applied-then-502'] as Fault[], 2],
   // The retries run out and the request layer rejects with a plain Error.
   [
     'responses cut short through the retries',
@@ -632,7 +662,7 @@ test('rejects with the failed create of a pull request when none is open for the
 
 const openPull: FakePullRequest = { number: 1, head: BRANCH, state: 'OPEN', autoMerge: null };
 
-test.each(['applied-then-502', 'applied-then-dropped'] as const)(
+test.each(['applied-then-dropped'] as const)(
   'reports a pull request whose merge was answered as %s as merged',
   async (fault) => {
     const fake = await statefulRepository({
@@ -658,6 +688,110 @@ test('rejects with a failed merge of a pull request that is still open', async (
     'HttpError: Resource not accessible by integration (403 POST /graphql)',
   );
 });
+
+type StatefulRepository = Awaited<ReturnType<typeof statefulRepository>>;
+
+// A write whose request GitHub applies and then answers with a 502, so the
+// request layer sends it again.
+type AppliedWriteCase = {
+  setup?: Omit<Parameters<typeof statefulRepository>[0], 'faults'>;
+  /** The request ("METHOD path" or "POST graphql:<mutation>") that is applied and answered with a 502. */
+  request: string;
+  write: (repo: GitHubRepository) => Promise<unknown>;
+  /** What the repository shows after the write resolved. */
+  check: (fake: StatefulRepository, result: unknown) => void;
+};
+
+// A function, since the fake changes the pull requests it is given.
+const withPull = () => ({ refs: { [BRANCH]: 'head-sha' }, pulls: [{ ...openPull }] });
+
+// One case per write method: GitHubRepositoryWrites makes a new one fail to compile until it has a case.
+const appliedWriteCases = {
+  createBranch: {
+    request: 'POST /repos/owner/repo/git/refs',
+    write: (repo) => repo.createBranch(BRANCH),
+    check: (fake) => expect(fake.state.refs.get(BRANCH)).toBe('base-sha'),
+  },
+  deleteBranch: {
+    setup: { refs: { [BRANCH]: 'head-sha' } },
+    request: `DELETE ${REF}`,
+    write: (repo) => repo.deleteBranch(BRANCH),
+    check: (fake) => expect(fake.state.refs.has(BRANCH)).toBe(false),
+  },
+  createTree: {
+    request: 'POST /repos/owner/repo/git/trees',
+    write: (repo) =>
+      repo.createTree({
+        parent: 'base-sha',
+        files: [{ path: 'a.txt', mode: '100644', content: Buffer.from('a') }],
+        deleteFiles: [],
+      }),
+    check: (_, sha) => expect(sha).toMatch(/^tree-/),
+  },
+  // Without force, as onto a base branch: the repeated update moves the branch to the commit it is already on.
+  commit: {
+    setup: { refs: { [BRANCH]: 'base-sha' } },
+    request: `PATCH ${REF}`,
+    write: (repo) =>
+      repo.commit({ parent: 'base-sha', tree: 'tree', branch: BRANCH, message: 'm', force: false, sign: null }),
+    check: (fake, commit) => expect(fake.state.refs.get(BRANCH)).toBe((commit as Commit).sha),
+  },
+  closePullRequest: {
+    setup: withPull(),
+    request: 'PATCH /repos/owner/repo/pulls/1',
+    write: (repo) => repo.closePullRequest(1),
+    check: (fake) => expect(fake.state.pulls[0]!.state).toBe('CLOSED'),
+  },
+  createOrUpdatePullRequest: {
+    setup: { refs: { [BRANCH]: 'head-sha' } },
+    request: 'POST /repos/owner/repo/pulls',
+    write: (repo) => repo.createOrUpdatePullRequest(openPullRequest),
+    check: (fake, pr) => {
+      expect(fake.state.pulls).toHaveLength(1);
+      expect((pr as PullRequest).html_url).toBe('https://github.com/owner/repo/pull/1');
+    },
+  },
+  mergePullRequest: {
+    setup: withPull(),
+    request: 'POST graphql:mergePullRequest',
+    write: (repo) => repo.mergePullRequest(merge({ mode: 'immediate' })),
+    check: (fake, result) => {
+      expect(result).toBe(MergeResult.Merged);
+      expect(fake.state.pulls[0]!.state).toBe('MERGED');
+    },
+  },
+  // GitHub answers adding a label, reviewer or assignee that is already there as it answers the first request.
+  addPullRequestLabels: {
+    setup: withPull(),
+    request: 'POST /repos/owner/repo/issues/1/labels',
+    write: (repo) => repo.addPullRequestLabels(1, ['sync']),
+    check: () => {},
+  },
+  addPullRequestReviewers: {
+    setup: withPull(),
+    request: 'POST /repos/owner/repo/pulls/1/requested_reviewers',
+    write: (repo) => repo.addPullRequestReviewers(1, ['alice']),
+    check: () => {},
+  },
+  addPullRequestAssignees: {
+    setup: withPull(),
+    request: 'POST /repos/owner/repo/issues/1/assignees',
+    write: (repo) => repo.addPullRequestAssignees(1, ['alice']),
+    check: () => {},
+  },
+} satisfies Record<keyof GitHubRepositoryWrites, AppliedWriteCase>;
+
+test.each(Object.entries(appliedWriteCases as Record<string, AppliedWriteCase>))(
+  '%s succeeds when GitHub applied its request but answered with a 502',
+  async (_, { setup, request, write, check }) => {
+    const fake = await statefulRepository({ ...setup, faults: { [request]: ['applied-then-502'] } });
+
+    const result = await write(fake.repo);
+
+    expect(fake.requests.filter((r) => r === request).length).toBeGreaterThanOrEqual(2);
+    check(fake, result);
+  },
+);
 
 test('replaces an auto-merge request whose disable and enable GitHub applied before a 502 response', async () => {
   const fake = await statefulRepository({

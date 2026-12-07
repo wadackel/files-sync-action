@@ -9,6 +9,7 @@ import {
   createGitHubRepository,
   MergeResult,
   type GitHubRepository,
+  type GitHubRepositoryWrites,
   type GitTree,
   type GitTreeEntry,
   type PullRequest,
@@ -247,7 +248,8 @@ test('with force: false, lists a file of an earlier run that the configuration n
 });
 
 // The calls that write to the repository.
-const writesOf = (repo: GitHubRepository) => ({
+// Every write method, so that one added to GitHubRepositoryWrites fails to compile until it is listed.
+const writesOf = (repo: GitHubRepository): Record<keyof GitHubRepositoryWrites, unknown> => ({
   createBranch: repo.createBranch,
   deleteBranch: repo.deleteBranch,
   createTree: repo.createTree,

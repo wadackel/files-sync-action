@@ -111,7 +111,8 @@ export enum MergeResult {
   Merged = 'The pull request was merged.',
 }
 
-export type GitHubRepository = {
+/** What a repository answers without writing to it. */
+export type GitHubRepositoryReads = {
   owner: string;
   name: string;
   /** `owner/repo` as GitHub answers it: the current name of a renamed or transferred repository. */
@@ -124,17 +125,9 @@ export type GitHubRepository = {
   getBaseBranch: () => Promise<Branch>;
   /** Reads the head of the branch, or null when it does not exist. */
   getBranch: (name: string) => Promise<Branch | null>;
-  /** Moves the branch to the base branch's head, creating it when it does not exist. */
-  createBranch: (name: string) => Promise<Branch>;
-  /** Deletes the branch. A branch that no longer exists counts as deleted. */
-  deleteBranch: (name: string) => Promise<void>;
-  /** Creates the tree of `parent` with the files written and deleted, and returns its SHA. */
-  createTree: (params: GitHubRepositoryCreateTreeParams) => Promise<string>;
   /** Lists every entry of a tree, or of a commit's tree, recursively. */
   getTree: (sha: string) => Promise<GitTree>;
   getCommit: (sha: string) => Promise<GitCommit>;
-  /** Creates a commit of `tree` on `parent` and moves `branch` to it. */
-  commit: (params: GitHubRepositoryCommitParams) => Promise<Commit>;
   /**
    * Lists every file path that differs between the merge base of the two
    * commits and `head`, as a pull request from `head` to `base` shows them,
@@ -142,6 +135,24 @@ export type GitHubRepository = {
    */
   compareCommits: (base: string, head: string) => Promise<CommitDiffEntry[]>;
   findExistingPullRequestByBranch: (branch: string) => Promise<PullRequest | null>;
+};
+
+/**
+ * Every method that writes to the repository. The request layer sends a write
+ * again after a 5xx or a lost response, also when GitHub had applied it, so
+ * each method must succeed when its own earlier request already took effect.
+ * The type checker makes `appliedWriteCases` in src/github.test.ts hold a case
+ * for each method, which checks that.
+ */
+export type GitHubRepositoryWrites = {
+  /** Moves the branch to the base branch's head, creating it when it does not exist. */
+  createBranch: (name: string) => Promise<Branch>;
+  /** Deletes the branch. A branch that no longer exists counts as deleted. */
+  deleteBranch: (name: string) => Promise<void>;
+  /** Creates the tree of `parent` with the files written and deleted, and returns its SHA. */
+  createTree: (params: GitHubRepositoryCreateTreeParams) => Promise<string>;
+  /** Creates a commit of `tree` on `parent` and moves `branch` to it. */
+  commit: (params: GitHubRepositoryCommitParams) => Promise<Commit>;
   closePullRequest: (number: number) => Promise<void>;
   /**
    * Updates the pull request `number`, or without one opens a pull request
@@ -159,6 +170,8 @@ export type GitHubRepository = {
   addPullRequestReviewers: (number: number, reviewers: string[]) => Promise<void>;
   addPullRequestAssignees: (number: number, assignees: string[]) => Promise<void>;
 };
+
+export type GitHubRepository = GitHubRepositoryReads & GitHubRepositoryWrites;
 
 type CreateGitHubRepositoryParams = {
   octokit: ReturnType<typeof createOctokit>;
